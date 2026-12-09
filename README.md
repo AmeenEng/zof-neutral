@@ -1,3 +1,11 @@
+# Zof Neutral
+
+An open-source group chat where people bring their own coding agents, with Zof as the verifier: it tests what the agents change and answers in the thread with a verdict and evidence.
+
+> Zof Neutral is a modified version of [Omnigent](https://github.com/omnigent-ai/omnigent) (Apache 2.0). It is not affiliated with or endorsed by the Omnigent project. See [NOTICE](NOTICE). The Omnigent documentation below is kept as-is for now.
+
+---
+
 <div align="center">
 
 # <img src="https://raw.githubusercontent.com/omnigent-ai/omnigent/main/docs/images/omnigent-logo.svg" alt="" height="38" valign="middle" /> Omnigent
