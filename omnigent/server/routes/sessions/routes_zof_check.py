@@ -252,13 +252,17 @@ def register_zof_check_routes(
         if canonical_session is None or canonical_item is None:
             raise OmnigentError("Posted change not found.", code=ErrorCode.NOT_FOUND)
         session_id, item_id = canonical_session, canonical_item
+        user_id = get_user_id(request, auth)
         await require_access(
-            get_user_id(request, auth),
-            session_id,
-            LEVEL_EDIT if start else LEVEL_READ,
-            permissions,
-            store,
+            user_id, session_id, LEVEL_EDIT if start else LEVEL_READ, permissions, store
         )
+        check = await resolve_check(session_id, item_id, repo, start=start)
+        await require_access(user_id, session_id, LEVEL_READ, permissions, store)
+        return check
+
+    async def resolve_check(
+        session_id: str, item_id: str, repo: str, *, start: bool
+    ) -> PostedCheck:
         source = await asyncio.to_thread(store.get_item, session_id, item_id)
         if source is None:
             raise OmnigentError("Posted change not found.", code=ErrorCode.NOT_FOUND)

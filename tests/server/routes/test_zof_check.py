@@ -247,6 +247,79 @@ async def test_authorized_check_is_recoverable_from_the_original_session(
     assert store.list_items(other.id).data == []
 
 
+@pytest.mark.parametrize("cached", [False, True], ids=["awaited", "cached"])
+async def test_receipt_requires_read_access_at_disclosure(
+    cached: bool, auth_client: httpx.AsyncClient, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ZOF_VERIFICATION_URL", "https://verification.example.test")
+    monkeypatch.setenv("ZOF_VERIFICATION_TOKEN", "test-only")
+    monkeypatch.setenv("ZOF_VERIFICATION_REPO", _REPO)
+    store = SqlAlchemyConversationStore(db_uri)
+    grants = SqlAlchemyPermissionStore(db_uri)
+    room = store.create_conversation()
+    actor = "editor@example.test"
+    grants.ensure_user(actor)
+    grants.grant(actor, room.id, LEVEL_OWNER)
+    (source,) = store.append(
+        room.id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id=room.id,
+                data=MessageData(role="user", content=[{"type": "input_text", "text": _LINK}]),
+            )
+        ],
+    )
+    path = f"/v1/sessions/{room.id}/items/{source.id}/zof-check"
+    headers = {"X-Forwarded-Email": actor}
+    monkeypatch.setattr(ZofVerificationClient, "start", AsyncMock(return_value=_RUN))
+
+    async def finish(
+        self: ZofVerificationClient, repo: str, commit: str, run_id: str
+    ) -> VerificationReceipt:
+        if not cached:
+            assert grants.revoke(actor, room.id)
+        return VerificationReceipt(
+            run_id,
+            "passed",
+            repo,
+            commit,
+            order_id="saved-order",
+            ledger_entries=(LedgerEntry("saved-charge", 107, "USD"),),
+        )
+
+    monkeypatch.setattr(ZofVerificationClient, "status", finish)
+    if cached:
+        saved = await auth_client.post(path, headers=headers)
+        assert saved.status_code == 200
+        result_id = saved.json()["result_item_id"]
+        get_item = SqlAlchemyConversationStore.get_item
+
+        def read_then_revoke(
+            self: SqlAlchemyConversationStore, conversation_id: str, item_id: str
+        ) -> ConversationItem | None:
+            item = get_item(self, conversation_id, item_id)
+            if conversation_id == room.id and item_id == result_id:
+                assert grants.revoke(actor, room.id)
+            return item
+
+        with monkeypatch.context() as patch:
+            patch.setattr(SqlAlchemyConversationStore, "get_item", read_then_revoke)
+            response = await auth_client.get(path, headers=headers)
+    else:
+        response = await auth_client.post(path, headers=headers)
+
+    assert response.status_code == 404
+    assert "saved-order" not in response.text and "saved-charge" not in response.text
+    grants.grant(actor, room.id, LEVEL_READ)
+    restored = await auth_client.get(path, headers=headers)
+    assert restored.status_code == 200
+    assert restored.json()["order_id"] == "saved-order"
+    assert restored.json()["ledger_entries"] == [
+        {"charge_id": "saved-charge", "amount_cents": 107, "currency": "USD"}
+    ]
+
+
 async def test_posts_after_viewers_leave_in_original_workspace(
     client: httpx.AsyncClient,
     db_uri: str,
