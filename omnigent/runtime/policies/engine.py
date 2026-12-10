@@ -21,7 +21,7 @@ from omnigent.policies.base import Policy
 from omnigent.policies.function import FunctionPolicy
 from omnigent.policies.schema import AUTOMATIC_RUNTIME_STATE_KEYS, is_reserved_state_key
 from omnigent.policies.types import INITIAL_USAGE, EvaluationContext, PolicyResult
-from omnigent.session_level_cap import reject_level_cap_labels
+from omnigent.session_level_cap import is_zof_turn_label, reject_level_cap_labels
 from omnigent.spec.types import (
     DEFAULT_ASK_TIMEOUT,
     LabelDef,
@@ -137,7 +137,9 @@ class PolicyEngine:
         # approving once covers the whole tree — a sub-agent runs as its own
         # conversation. Defaults to ``conversation_id`` for a top-level session.
         self._root_conversation_id = root_conversation_id or conversation_id
-        self._labels = dict(initial_labels)
+        self._labels = {
+            key: value for key, value in initial_labels.items() if not is_zof_turn_label(key)
+        }
         self._session_state: dict[str, Any] = dict(initial_session_state or {})
         self._usage: dict[str, float] = dict(initial_usage or INITIAL_USAGE)
         # Ensure cache-token keys exist even when seeded from old

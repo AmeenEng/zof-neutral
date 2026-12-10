@@ -12,6 +12,7 @@ from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_run
 from omnigent.runtime.pending_inputs import make_pending_id
 from omnigent.server.accounts_store import SqlAlchemyAccountStore
 from omnigent.server.auth import LEVEL_EDIT
+from omnigent.server.routes._sessions.helpers import _persist_native_policy_notice
 from omnigent.server.zof_native_turn import (
     confirm_native_zof_turn,
     finish_native_zof_response,
@@ -19,6 +20,7 @@ from omnigent.server.zof_native_turn import (
     revoke_native_zof_turn,
 )
 from omnigent.server.zof_turn import require_zof_turn_actor
+from omnigent.stores.conversation_store import PENDING_INPUT_RESPONSE_ID
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 
@@ -126,3 +128,57 @@ async def test_native_echo_binds_exact_actor_attempt_row_and_terminal(db_uri):
     early = reserve(alice)
     finish_native_zof_response(store, room, "early-response", runner_id=runner)
     assert not confirm(early, "alice", echo("alice", "early-response"))
+
+    # SQL replaces a claimed web submission at its original position, even when
+    # the native startup path has since written a visible policy notice.
+    submission = NewConversationItem(
+        type="message",
+        response_id=PENDING_INPUT_RESPONSE_ID,
+        status="in_progress",
+        data=MessageData(role="user", content=[{"type": "input_text", "text": "Hello"}]),
+        created_by=alice.id,
+        stable_id=uuid4().hex,
+    )
+    [pending_row] = store.append(room, [submission])
+    stable_id = pending_row.id
+    durable = (make_pending_id(room, stable_id), uuid4().hex)
+    await _persist_native_policy_notice(room, store, "Fixture notice")
+    assert store.transition_pending_input(
+        room, stable_id, expected="in_progress", status="incomplete"
+    )
+
+    def admit(actor, *, input_id=stable_id):
+        with account_authority_scope(actor.id, actor.account_generation):
+            return reserve_native_zof_turn(
+                store, room, *durable, actor.id, runner_id=runner, startup_input_id=input_id
+            )
+
+    def mirror(item_id, *, receipt=stable_id):
+        return confirm_native_zof_turn(
+            store, room, *durable, alice.id, item_id, runner_id=runner, stable_id=receipt
+        )
+
+    assert not admit(bob)
+    assert not admit(alice, input_id=uuid4().hex)
+    assert admit(alice)
+    assert not mirror(stable_id)
+    assert not mirror(echo(alice.id, "unrelated"))
+    [replacement] = store.append(
+        room,
+        [
+            submission.model_copy(
+                update={
+                    "response_id": "codex_fixture",
+                    "status": "completed",
+                    "stable_id": uuid4().hex,
+                    "replaces_pending_id": stable_id,
+                }
+            )
+        ],
+    )
+    assert not mirror(replacement.id, receipt=None)
+    assert not mirror(replacement.id, receipt=uuid4().hex)
+    assert mirror(replacement.id)
+    assert mirror(replacement.id)
+    assert admit(alice)
+    assert await read(durable) == alice.id

@@ -5,8 +5,9 @@ from typing import NamedTuple
 
 from omnigent.db.account_authority import account_generation
 from omnigent.entities.conversation import ConversationItem, MessageData
+from omnigent.runtime.pending_inputs import make_pending_id
 from omnigent.server.zof_turn import _edit_zof_queue, _fingerprint, discard_zof_turns
-from omnigent.stores.conversation_store import ConversationStore
+from omnigent.stores.conversation_store import PENDING_INPUT_RESPONSE_ID, ConversationStore
 from omnigent.stores.permission_store import PermissionStore
 
 
@@ -14,20 +15,19 @@ class _NativeEntry(NamedTuple):
     alias: str
     identity: str
     registration: str
-    confirmed: bool
+    phase: str  # p: append after boundary, r: replace at boundary, c: confirmed
     boundary: int
 
     def encode(self) -> str:
         # Keep confirmation the same size as its reservation, even when the SQL label is full.
-        phase = "c" if self.confirmed else "p"
-        return f"{self.alias}:{self.identity}:{self.registration}:{phase}{self.boundary:016x}"
+        return f"{self.alias}:{self.identity}:{self.registration}:{self.phase}{self.boundary:016x}"
 
     @classmethod
     def parse(cls, entry: str) -> "_NativeEntry | None":
         parts = entry.split(":")
-        if len(parts) != 4 or not re.fullmatch(r"[pc][0-9a-f]{16}", parts[3]):
+        if len(parts) != 4 or not re.fullmatch(r"[prc][0-9a-f]{16}", parts[3]):
             return None
-        return cls(parts[0], parts[1], parts[2], parts[3][0] == "c", int(parts[3][1:], 16))
+        return cls(parts[0], parts[1], parts[2], parts[3][0], int(parts[3][1:], 16))
 
 
 def _alias(room: str, runner: str, pending: str, attempt: str) -> str | None:
@@ -70,7 +70,7 @@ def _row_proof(alias: str, row: ConversationItem) -> str:
 def _confirmed_row(
     store: ConversationStore, room: str, entry: _NativeEntry
 ) -> ConversationItem | None:
-    if not entry.confirmed:
+    if entry.phase != "c":
         return None
     rows = store.list_items(room, before_position=entry.boundary, order="desc", limit=1).data
     if rows and _ordinary_row(rows[0]) and entry.identity == _row_proof(entry.alias, rows[0]):
@@ -86,24 +86,46 @@ def reserve_native_zof_turn(
     actor_id: str,
     *,
     runner_id: str,
+    startup_input_id: str | None = None,
 ) -> bool:
     """Reserve this authenticated dispatch before the runner receives its delivery attempt."""
     alias = _alias(session_id, runner_id, pending_id, delivery_attempt_id)
     if not alias or not actor_id:
         return False
-    # An old same-author message must never stand in for the new delivery.
-    latest = store.list_items(session_id, order="desc", limit=1).data
-    floor = store.transcript_boundary_after_item(session_id, latest[0].id) if latest else 0
-    if floor is None:
+    if (
+        startup_input_id is not None
+        and make_pending_id(session_id, startup_input_id) != pending_id
+    ):
         return False
     registration = _fingerprint(alias, actor_id, account_generation(actor_id) or "")
-    entry = _NativeEntry(alias, _fingerprint(alias, actor_id), registration, False, floor)
 
     def reserve(turns: list[str]) -> list[str] | None:
         for raw in turns:
             if raw.startswith(alias + ":"):
                 previous = _NativeEntry.parse(raw)
                 return turns if previous and previous.registration == registration else None
+        if startup_input_id is not None:
+            pending = store.get_item(session_id, startup_input_id)
+            if (
+                pending is None
+                or pending.response_id != PENDING_INPUT_RESPONSE_ID
+                or pending.status != "incomplete"
+                or pending.created_by != actor_id
+                or not _ordinary_row(pending)
+            ):
+                return None
+            # SQL installs the mirror at this position even if a policy notice follows it.
+            phase = "r"
+            boundary = store.transcript_boundary_after_item(session_id, startup_input_id)
+        else:
+            phase = "p"
+            latest = store.list_items(session_id, order="desc", limit=1).data
+            boundary = (
+                store.transcript_boundary_after_item(session_id, latest[0].id) if latest else 0
+            )
+        if boundary is None:
+            return None
+        entry = _NativeEntry(alias, _fingerprint(alias, actor_id), registration, phase, boundary)
         return [*turns, entry.encode()]
 
     return _edit_zof_queue(store, session_id, runner_id, reserve)
@@ -118,13 +140,21 @@ def confirm_native_zof_turn(
     item_id: str,
     *,
     runner_id: str,
+    stable_id: str | None = None,
 ) -> bool:
     """Confirm the exact reservation against the stored user row after the mirror commits."""
     alias = _alias(session_id, runner_id, pending_id, delivery_attempt_id)
-    if not alias:
+    if not alias or (
+        stable_id is not None and make_pending_id(session_id, stable_id) != pending_id
+    ):
         return False
     row = store.get_item(session_id, item_id)
-    if row is None or not _ordinary_row(row) or row.created_by != actor_id:
+    if (
+        row is None
+        or row.response_id == PENDING_INPUT_RESPONSE_ID
+        or not _ordinary_row(row)
+        or row.created_by != actor_id
+    ):
         return False
     boundary = store.transcript_boundary_after_item(session_id, item_id)
     if boundary is None:
@@ -142,15 +172,19 @@ def confirm_native_zof_turn(
             if previous is None:
                 return None
             saved = _NativeEntry(
-                alias, _row_proof(alias, row), previous.registration, True, boundary
+                alias, _row_proof(alias, row), previous.registration, "c", boundary
             ).encode()
-            if previous.confirmed:
+            if previous.phase == "c":
                 return turns if saved == raw else None
-            if boundary <= previous.boundary or previous.identity != _fingerprint(alias, actor_id):
+            if previous.identity != _fingerprint(alias, actor_id):
+                return None
+            if previous.phase == "r" and (stable_id is None or boundary != previous.boundary):
+                return None
+            if previous.phase == "p" and boundary <= previous.boundary:
                 return None
             # Two mirrored inputs with no terminal between them cannot identify the active one.
             overlap = any(
-                other.confirmed
+                other.phase == "c"
                 for entry in turns
                 if (other := _NativeEntry.parse(entry)) is not None
             )

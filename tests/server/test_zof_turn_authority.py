@@ -85,6 +85,11 @@ async def test_browser_issuance_and_queue_require_current_room_authority(
             assert register_zof_turn(store, room, item.id, account.id, runner_id=runner)
             rows.append(item.id)
 
+    with monkeypatch.context() as incompatible:
+        incompatible.setattr(store, "exact_label_cas", False)
+        assert not register_zof_turn(store, room, rows[0], "alice", runner_id=runner)
+        with pytest.raises(OmnigentError):
+            await authorize(room, rows[0], token)
     assert await authorize(room, rows[0], token) == "alice"
     for where, item, binding in (
         (room, rows[1], token),
@@ -100,3 +105,26 @@ async def test_browser_issuance_and_queue_require_current_room_authority(
     SqlAlchemyPermissionStore(db_uri).revoke("bob", room)
     with pytest.raises(OmnigentError):
         await authorize(room, rows[1], token)
+
+
+async def test_session_reads_never_forward_private_advisory_grants(client, db_uri):
+    from omnigent.server.zof_turn import ZOF_TURNS_LABEL
+    from tests.server.helpers import create_test_agent
+
+    store = SqlAlchemyConversationStore(db_uri)
+    room = (await create_test_agent(client))["_session_id"]
+    store.set_labels(room, {"team": "support", ZOF_TURNS_LABEL: "private-fixture-marker"})
+    snapshot = await client.get(f"/v1/sessions/{room}")
+    listing = await client.get("/v1/sessions")
+    labels = await client.get(f"/v1/sessions/{room}/labels")
+    for response in (snapshot, listing, labels):
+        response.raise_for_status()
+        assert ZOF_TURNS_LABEL not in response.text
+        assert "private-fixture-marker" not in response.text
+    assert room in listing.text
+    assert labels.json()["labels"]["team"] == "support"
+    copied = await client.patch(f"/v1/sessions/{room}", json={"labels": labels.json()["labels"]})
+    copied.raise_for_status()
+    assert store.get_labels(room, (ZOF_TURNS_LABEL,)) == {
+        ZOF_TURNS_LABEL: "private-fixture-marker"
+    }

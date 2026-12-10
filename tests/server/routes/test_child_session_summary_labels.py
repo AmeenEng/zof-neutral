@@ -41,7 +41,9 @@ def test_child_summary_strips_per_user_pin_keys() -> None:
             "omni_project": "Moonshot",
         }
     )
+    conv.labels["omnigent.zof_human_turns"] = "private-fixture-marker"
     summary = _child_session_summary_from_conversation(conv, "conv_parent", None)
+    assert "omnigent.zof_human_turns" not in summary.labels
     # No pin key of any kind survives — not the canonical one, not a per-user one.
     assert not any(k.startswith("omnigent.pinned") for k in summary.labels)
     assert not any(k.startswith("omnigent.muted") for k in summary.labels)

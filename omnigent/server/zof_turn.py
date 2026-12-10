@@ -15,10 +15,9 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_runner_id
 from omnigent.server.auth import LEVEL_EDIT
 from omnigent.server.permissions import check_session_access
+from omnigent.session_level_cap import ZOF_TURNS_LABEL
 from omnigent.stores.conversation_store import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
-
-ZOF_TURNS_LABEL = "omnigent.zof_human_turns"
 
 
 def _fingerprint(*fields: str) -> str:
@@ -34,7 +33,7 @@ def _edit_zof_queue(
     update: Callable[[list[str]], list[str] | None],
 ) -> bool:
     """CAS one bounded label shared by direct, SDK and native turns."""
-    if not store.atomic_label_cas:
+    if not store.atomic_label_cas or not store.exact_label_cas:
         return False
     prefix = _fingerprint(room, runner)
     while True:
@@ -113,7 +112,7 @@ def _bound_actor(
     attempt: str,
 ) -> str:
     denied = OmnigentError("No authorized Zof turn", code=ErrorCode.FORBIDDEN)
-    if not token or not item_id or permissions is None:
+    if not token or not item_id or permissions is None or not store.exact_label_cas:
         raise denied
     runner = token_bound_runner_id(token)
     conv = store.get_conversation(session_id, label_keys=(ZOF_TURNS_LABEL,))
