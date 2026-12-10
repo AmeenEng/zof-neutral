@@ -265,6 +265,7 @@ if TYPE_CHECKING:
     from omnigent.inner.native_attachments import FilesystemAttachmentPolicy
     from omnigent.onboarding.acp_auth import AcpAgentEntry
     from omnigent.planes.api import RoleSessions, SessionEvents, TurnDelivery
+    from omnigent.server.zof_console_connection import ZofConsoleConnection
 
 _logger = logging.getLogger(__name__)
 
@@ -2071,6 +2072,7 @@ def create_app(
     github_store: Any | None = None,  # GithubConnectionStore — GitHub App integration
     databricks_config: Any | None = None,  # DatabricksConfig — Databricks Connect
     databricks_store: Any | None = None,  # DatabricksConnectionStore — Databricks Connect
+    zof_console_connection: "ZofConsoleConnection | None" = None,
     mcp_registry: Any | None = None,
     mcp_gateway_backend: McpGatewayBackend | None = None,
     sharing_mode: SharingMode | Callable[[], SharingMode] | None = None,
@@ -3078,6 +3080,7 @@ def create_app(
         generation = account.account_generation if account is not None else None
         return account_authority_scope(owner_id, generation)
 
+    app.state.zof_console_connection = zof_console_connection
     app.state.permission_store = permission_store
     app.state.factory_owner_scope = factory_owner_scope
     app.state.host_store = host_store
@@ -4645,6 +4648,8 @@ def create_app(
             if getattr(app.state, f"{provider}_config", None) is not None
             and getattr(app.state, f"{provider}_store", None) is not None
         ]
+        if app.state.zof_console_connection is not None and auth_mode(auth_provider) == "accounts":
+            enabled_connections.append("zof")
         if mcp_registry is not None:
             enabled_connections.append("mcp")
         # sharing_mode is the server's session-sharing policy
@@ -6552,6 +6557,10 @@ def create_app(
             prefix="/v1",
             tags=["integrations"],
         )
+
+    from omnigent.server.routes.connections_zof import create_zof_connection_router
+
+    app.include_router(create_zof_connection_router(auth_provider), tags=["integrations"])
 
     # Mount the auth router that matches the active provider. OIDC and
     # accounts share the /auth prefix but expose different endpoints

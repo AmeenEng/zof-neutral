@@ -460,6 +460,7 @@ def build_app(resolved_config: _ResolvedConfig | None = None) -> _BuiltApp:
             databricks_store = DatabricksConnectionStore(database_url, dbx_cipher)
 
     from omnigent.server.mcp_registry import build_mcp_registry_from_env
+    from omnigent.server.zof_console_connection import build_zof_console_connection
 
     mcp_registry = build_mcp_registry_from_env(database_url)
 
@@ -491,6 +492,7 @@ def build_app(resolved_config: _ResolvedConfig | None = None) -> _BuiltApp:
         github_config=github_config,
         github_store=github_store,
         mcp_registry=mcp_registry,
+        zof_console_connection=build_zof_console_connection(database_url),
         databricks_config=databricks_config,
         databricks_store=databricks_store,
     )
