@@ -8871,7 +8871,7 @@ def _build_new_item(
         item_data["startup_options"] = {
             key: value
             for key, value in item_data["startup_options"].items()
-            if key != "factory_level_cap"
+            if key not in {"factory_level_cap", "zof_browser_identity"}
         }
 
     if body.type == "terminal_command":
@@ -8942,8 +8942,10 @@ def _stable_id_reuse_is_exact_retry(
             f"stable_id {item.stable_id!r} already names another author's item in this session",
             code=ErrorCode.CONFLICT,
         )
-    persisted_payload = persisted.data.model_dump(mode="json", by_alias=True)
-    request_payload = item.data.model_dump(mode="json", by_alias=True)
+    # An exact retry keeps the first admission's authority, including after a fresh login.
+    exclude = {"startup_options": {"zof_browser_identity"}}
+    persisted_payload = persisted.data.model_dump(mode="json", by_alias=True, exclude=exclude)
+    request_payload = item.data.model_dump(mode="json", by_alias=True, exclude=exclude)
     return persisted.type == item.type and persisted_payload == request_payload
 
 

@@ -53,7 +53,12 @@ from omnigent.spec.types import AgentSpec, ExecutorSpec, MCPServerConfig, ToolsC
 from omnigent.terminals import TerminalListEntry, TerminalRegistry
 from omnigent.terminals.pane_reaper import PaneRef
 from tests.debug_log_helpers import capture_debug_rows
-from tests.runner.conftest import _FakeProcessManager, _ScriptedHarnessClient, _sse
+from tests.runner.conftest import (
+    _BlockingHarnessClient,
+    _FakeProcessManager,
+    _ScriptedHarnessClient,
+    _sse,
+)
 from tests.runner.helpers import NullServerClient, make_test_terminal_instance
 
 # Matches ``_TOOL_RELAY_FILE`` in ``omnigent.harnesses.claude_native.bridge``.
@@ -1831,6 +1836,190 @@ async def test_native_relay_offers_no_os_tools(tmp_path: Path, harness_name: str
                 await client.delete(f"/v1/sessions/{session_id}")
     finally:
         shutil.rmtree(bridge_dir, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_ask_zof_cold_claude_native_relay_requires_a_causal_input_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from omnigent.entities import Conversation
+    from omnigent.runner.session_init_protocol import build_runner_session_init_payload
+    from omnigent.server.zof_turn import ZOF_TURNS_LABEL
+    from tests._helpers.native_bridge import isolate_native_bridge_roots
+    from tests._helpers.polling import poll_until_async
+    from tests.runner.conftest import _build_app_for_spec
+
+    isolate_native_bridge_roots(tmp_path, monkeypatch)
+    monkeypatch.setattr(bridge, "_TRUSTED_PARENT", tmp_path)
+    monkeypatch.setattr(
+        "omnigent.runner.app._launch_native_terminal", AsyncMock(return_value=True)
+    )
+    sid = "conv_zof_init"
+    bridge_dir = prepare_bridge_dir(sid, workspace=tmp_path)
+    conv = Conversation(
+        id=sid,
+        agent_id="ag_native",
+        runner_id="runner",
+        labels={ZOF_TURNS_LABEL: "private-origin-fixture", "example": "shared"},
+        root_conversation_id=sid,
+        created_at=0,
+        updated_at=0,
+    )
+    monkeypatch.delenv("ZOF_COPILOT_URL", raising=False)
+    disabled = build_runner_session_init_payload(conv, server_version="test")
+    with monkeypatch.context() as server:
+        server.setenv("ZOF_COPILOT_URL", "https://copilot.example.test")
+        server.setenv("ZOF_TENANT_ID", "sample-tenant")
+        server.setenv("ZOF_COPILOT_SERVICE_TOKEN", "test-value")
+        enabled = build_runner_session_init_payload(conv, server_version="test")
+    envelope = disabled["session_init"]
+    assert isinstance(envelope, dict) and not envelope.get("ask_zof_available")
+    assert envelope["snapshot"]["labels"] == {"example": "shared"}
+    assert enabled == {**disabled, "session_init": {**envelope, "ask_zof_available": True}}
+    spec = AgentSpec(
+        spec_version=1, executor=ExecutorSpec(type="omnigent", config={"harness": "claude-native"})
+    )
+    app, _ = await _build_app_for_spec(spec)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://runner"
+    ) as client:
+        try:
+            response = await client.post("/v1/sessions", json=enabled)
+            assert response.status_code in (200, 201), response.text
+            await poll_until_async(lambda: (bridge_dir / _TOOL_RELAY_FILE).exists(), timeout_s=5)
+            listed = bridge._handle_mcp_request("tools/list", {}, bridge_dir)["tools"]
+            names = {tool["name"] for tool in listed}
+            assert "list_comments" in names
+            assert "ask_zof" not in names
+        finally:
+            await client.delete(f"/v1/sessions/{sid}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness_name", ["claude-native", "codex-native"])
+async def test_ask_zof_native_bridge_binds_calls_to_the_active_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, harness_name: str
+) -> None:
+    from omnigent.harnesses.codex_native import bridge as codex_bridge
+    from tests._helpers.native_bridge import isolate_native_bridge_roots
+
+    isolate_native_bridge_roots(tmp_path, monkeypatch)
+    monkeypatch.setattr(bridge, "_TRUSTED_PARENT", tmp_path)
+    session_id = "conv_zof_native"
+    agent_id = "ag_zof_native"
+    if harness_name == "claude-native":
+        bridge_dir = prepare_bridge_dir(session_id, workspace=tmp_path)
+    else:
+        bridge_dir = codex_bridge.bridge_dir_for_bridge_id(session_id)
+    gate = asyncio.Event()
+    harness = _BlockingHarnessClient(
+        [
+            _sse({"type": "response.created", "response": {"id": "resp_zof"}}),
+            _sse({"type": "response.completed", "response": {"id": "resp_zof"}}),
+        ],
+        gate,
+    )
+    manager = _FakeProcessManager(harness)
+    spec = AgentSpec(
+        spec_version=1, executor=ExecutorSpec(type="omnigent", config={"harness": harness_name})
+    )
+    server_client = _SwitchableServerClient(agent_id)
+    post = AsyncMock(
+        return_value=server_client._Response(
+            {"result": {"content": [{"type": "text", "text": "Fixture advice"}]}}
+        )
+    )
+    monkeypatch.setattr(server_client, "post", post)
+    app = _switch_app(
+        tmp_path,
+        server_client,
+        {agent_id: ResolvedSpec(spec=spec, workdir=tmp_path)},
+        process_manager=manager,
+    )
+    arguments = {"request": "Explain the sample"}
+    params = {"name": "ask_zof", "arguments": arguments, "_meta": {"input_item_id": "other_item"}}
+
+    async def call_zof() -> dict[str, Any]:
+        return await asyncio.to_thread(
+            bridge._handle_mcp_request, "tools/call", params, bridge_dir
+        )
+
+    async def assert_call_for(pending_id: str, attempt: str) -> None:
+        result = await call_zof()
+        assert "Fixture advice" in result["content"][0]["text"]
+        post.assert_awaited_once()
+        assert post.call_args.args == (f"/v1/sessions/{session_id}/mcp",)
+        call = post.call_args.kwargs["json"]
+        assert call["method"] == "tools/call"
+        assert call["params"]["name"] == "ask_zof"
+        assert call["params"]["arguments"] == arguments
+        headers = post.call_args.kwargs["headers"]
+        assert headers["X-Omnigent-Input-Item-Id"] == pending_id
+        assert headers["X-Omnigent-Zof-Delivery-Attempt"] == attempt
+
+    previous_relay = None
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://runner"
+    ) as client:
+        try:
+            for index, available in enumerate((None, True, True, False)):
+                pending_id = f"pending_{index:032x}"
+                attempt = f"{index + 10:032x}"
+                harness.post_seen.clear()
+                gate.clear()
+                message = {
+                    "type": "message",
+                    "role": "user",
+                    "agent_id": agent_id,
+                    "pending_id": pending_id,
+                    "delivery_attempt_id": attempt,
+                    "content": [{"type": "input_text", "text": "Explain the sample"}],
+                }
+                if available is not None:
+                    message["ask_zof_available"] = available
+                response = await client.post(f"/v1/sessions/{session_id}/events", json=message)
+                assert response.status_code == 202, response.text
+                await asyncio.wait_for(harness.post_seen.wait(), timeout=5)
+                assert manager.get_client_calls[-1][1] == harness_name
+                listed = bridge._handle_mcp_request("tools/list", {}, bridge_dir)["tools"]
+                names = {tool["name"] for tool in listed}
+                assert "list_comments" in names
+                # Claude's terminal echo cannot identify the web delivery that produced it.
+                authorized_surface = harness_name == "codex-native" and available is True
+                assert ("ask_zof" in names) is authorized_surface
+                post.reset_mock()
+                if authorized_surface:
+                    relay = json.loads((bridge_dir / _TOOL_RELAY_FILE).read_text())
+                    if previous_relay is not None:
+                        assert relay["ask_zof_turn"] != previous_relay["ask_zof_turn"]
+                        assert (relay["url"], relay["token"]) == (
+                            previous_relay["url"],
+                            previous_relay["token"],
+                        )
+                        async with httpx.AsyncClient(trust_env=False) as local:
+                            stale = await local.post(
+                                f"{previous_relay['url']}/tool",
+                                headers={"Authorization": f"Bearer {previous_relay['token']}"},
+                                json={**params, "ask_zof_turn": previous_relay["ask_zof_turn"]},
+                            )
+                        assert stale.is_client_error or (
+                            stale.is_success and stale.json().get("isError") is True
+                        )
+                        post.assert_not_awaited()
+                    previous_relay = relay
+                    await assert_call_for(pending_id, attempt)
+                else:
+                    assert (await call_zof())["isError"]
+                    post.assert_not_awaited()
+                gate.set()
+                await asyncio.wait_for(app.state.active_turns[session_id], timeout=5)
+                if authorized_surface:
+                    # The injection has returned, but the native agent can still be working.
+                    post.reset_mock()
+                    await assert_call_for(pending_id, attempt)
+        finally:
+            gate.set()
+            await client.delete(f"/v1/sessions/{session_id}")
 
 
 @pytest.mark.asyncio

@@ -163,6 +163,8 @@ class ProxyMcpManager:
         execution_registry: McpExecutionRegistry | None = None,
         reattach_client_factory: Callable[[], httpx.AsyncClient] | None = None,
         compaction_admission_guard: Callable[[], bool] | None = None,
+        zof_input_item_id: str | None = None,
+        zof_delivery_attempt: str | None = None,
     ) -> None:
         """Create a proxy manager bound to one session.
 
@@ -187,6 +189,8 @@ class ProxyMcpManager:
         self._execution_registry = execution_registry
         self._reattach_client_factory = reattach_client_factory
         self._compaction_admission_guard = compaction_admission_guard
+        self._zof_input_item_id = zof_input_item_id
+        self._zof_delivery_attempt = zof_delivery_attempt
         self._registry_services: set[str] = set()
 
     @property
@@ -375,6 +379,11 @@ class ProxyMcpManager:
         managed = bool(separator and service in self._registry_services)
         wire_name = upstream_name if managed else tool_name
         url = mcp_service_path(service) if managed else self._mcp_url
+        headers = {"X-Omnigent-Session-Id": self._session_id} if managed else {}
+        if tool_name == "ask_zof" and self._zof_input_item_id:
+            headers["X-Omnigent-Input-Item-Id"] = self._zof_input_item_id
+            if self._zof_delivery_attempt:
+                headers["X-Omnigent-Zof-Delivery-Attempt"] = self._zof_delivery_attempt
 
         def _record_failure(
             exc: BaseException | None,
@@ -498,7 +507,7 @@ class ProxyMcpManager:
                     resp = await request_client.post(
                         url,
                         json=payload,
-                        headers={"X-Omnigent-Session-Id": self._session_id} if managed else {},
+                        headers=headers,
                         # Short connect timeout still fails fast on an unreachable
                         # server; the read timeout covers ordinary proxy request
                         # hangs. Sub-agent dispatch returns an async handle
@@ -515,7 +524,7 @@ class ProxyMcpManager:
                 failure_phase = "response_decode"
                 data = _response_json_object(resp)
             except httpx.TransportError as exc:
-                if managed:
+                if managed or tool_name == "ask_zof":
                     _record_failure(
                         exc,
                         phase=failure_phase,

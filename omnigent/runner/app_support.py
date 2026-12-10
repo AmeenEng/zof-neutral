@@ -171,6 +171,9 @@ class _CommentRelayBinding:
     bridge_dir: Path
     workflows_enabled: bool = False
     routing_available: bool = False
+    ask_zof_available: bool = False
+    zof_input_item_id: str | None = None
+    zof_delivery_attempt: str | None = None
 
 
 def _require_full_native_lock_coverage(

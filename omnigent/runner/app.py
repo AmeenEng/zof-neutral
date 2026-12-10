@@ -688,6 +688,25 @@ def _input_identity(source: Mapping[str, object]) -> dict[str, str | int]:
     )
 
 
+def _sdk_zof_item(body: Mapping[str, object]) -> str | None:
+    """Only ordinary server-persisted inputs use the SDK/direct lifetime."""
+    item = body.get("persisted_item_id")
+    if (
+        body.get("ask_zof_available") is True
+        and isinstance(item, str)
+        and 0 < len(item) <= 128
+        and item.isascii()
+        and item.replace("_", "").replace("-", "").isalnum()
+    ):
+        return item
+    return None
+
+
+def _zof_acceptance_headers(body: Mapping[str, object]) -> dict[str, str] | None:
+    item = _sdk_zof_item(body)
+    return {"X-Omnigent-Zof-Accepted-Input": item} if item else None
+
+
 def _response_body_preview(resp: object, *, limit: int = 500) -> str:
     """
     Return a short response-body preview for diagnostics.
@@ -887,6 +906,7 @@ class TurnDispatch:
     spawn_env: dict[str, str] | None = None
     spec_entry: _SpecEntry | None = None
     client_side_tool_names: frozenset[str] = frozenset()
+    zof_input_item_id: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2198,8 +2218,46 @@ def create_runner_app(
     _last_event_published_at: list[float | None] = [None]
     app.state.last_event_published_at = lambda: _last_event_published_at[0]
 
+    # Key by the task that accepted this input. A late terminal from a replaced
+    # task must never retire the successor's authority, even in the same room.
+    _zof_tasks: dict[asyncio.Task[None], tuple[str, str]] = {}
+
+    def _watch_zof_task(
+        task: asyncio.Task[None], session_id: str, body: Mapping[str, object]
+    ) -> None:
+        if item := _sdk_zof_item(body):
+            _zof_tasks[task] = (session_id, item)
+
+            def finished(done: asyncio.Task[None]) -> None:
+                # Includes setup failures and cancellation before the task's first line.
+                if _zof_tasks.pop(done, None):
+                    _publish_event(
+                        session_id, {"type": "input.zof_finished", "zof_finished_item": item}
+                    )
+                    if done.cancelled() and _active_turns.get(session_id) is done:
+                        _on_proxy_stream_end(session_id, cancelled=True)
+
+            task.add_done_callback(finished)
+
+    def _discard_buffered_messages(session_id: str) -> None:
+        for queued in _session_message_buffers.pop(session_id, []):
+            if item := _sdk_zof_item(queued):
+                _publish_event(
+                    session_id, {"type": "input.zof_finished", "zof_finished_item": item}
+                )
+
     def _publish_event(session_id: str, event: Mapping[str, object]) -> None:
         event_body = cast(_JsonObject, event)
+        if (
+            _zof_tasks
+            and event_body.get("type") in _INPUT_LIFECYCLE_EVENT_TYPES
+            and event_body.get("type") != "response.in_progress"
+        ):
+            task = asyncio.current_task()
+            binding = _zof_tasks.get(task) if task else None
+            if task and binding and binding[0] == session_id:
+                _zof_tasks.pop(task)
+                event_body = {**event_body, "zof_finished_item": binding[1]}
         if not str(event_body.get("type", "")).startswith("session."):
             _last_event_published_at[0] = time.monotonic()
         queue = _session_event_queues.get(session_id)
@@ -4395,7 +4453,7 @@ def create_runner_app(
         await _cancel_session_compaction(session_id)
         resource_registry.note_terminal_control_request(session_id, "delete_session")
         _cancel_claude_prompt_waiter(session_id)
-        _session_message_buffers.pop(session_id, None)
+        _discard_buffered_messages(session_id)
         _undelivered_input_reports.pop(session_id, None)
         # Stop initialization before it can recreate resources during teardown.
         init_tasks = [
@@ -4435,7 +4493,7 @@ def create_runner_app(
         await _cancel_session_compaction(session_id)
         _compaction_stopped_turns.discard(session_id)
         await cancel_session_questions(session_id)
-        _session_message_buffers.pop(session_id, None)
+        _discard_buffered_messages(session_id)
         _live_response_id.pop(session_id, None)
         _turn_occurrences.pop(session_id, None)
         # Clear all desync/turn state so a recreated same-id session starts clean.
@@ -5542,7 +5600,7 @@ def create_runner_app(
         if waiter is not None or _session_harness_name(session_id) == "claude-native":
             # Cancel queued work even if the terminal control fails; restoring it
             # could restart work the user explicitly asked to stop.
-            _session_message_buffers.pop(session_id, None)
+            _discard_buffered_messages(session_id)
         if waiter is not None:
             waiter.cancel()
 
@@ -5785,7 +5843,9 @@ def create_runner_app(
             # message and silently no-opping it (the runner already returned 200,
             # so the server won't fall back). Drain one at a time (like native)
             # whenever a /compact is buffered, so each lands as its own turn.
-            if _is_native_harness(session_id) or any(_is_sdk_compact_body(b) for b in buf):
+            if _is_native_harness(session_id) or any(
+                _is_sdk_compact_body(b) or _sdk_zof_item(b) for b in buf
+            ):
                 next_body = buf.pop(0)
                 all_bodies = [next_body]
                 if not buf:
@@ -5826,6 +5886,7 @@ def create_runner_app(
                     name=f"turn-cont-{session_id}",
                 )
                 _active_turns[session_id] = _turn_task
+                _watch_zof_task(_turn_task, session_id, next_body)
                 _turn_task.add_done_callback(
                     _background_tasks.discard,
                 )
@@ -6199,9 +6260,47 @@ def create_runner_app(
             # Keep it: once resolution recovers, the resolved spec differs
             # from the stored one and the relay rebuilds then.
             binding = _session_comment_relays.get(session_id)
-            if binding is not None and binding.workflows_enabled == workflows_enabled:
-                return
             spec_entry = binding.spec_entry if binding is not None else None
+
+        turn = _turn_message_bodies.get(session_id)
+        current = _session_comment_relays.get(session_id)
+        zof_delivery_attempt = None
+        if (
+            _session_harness_name(session_id, spec=_unwrap_resolved_spec(spec_entry))
+            != "codex-native"
+        ):
+            # Claude's tmux paste has no receipt tying it to a particular saved web input.
+            ask_zof_available = False
+            item_id = None
+        elif turn is None:
+            envelope = _fresh_session_init_envelope(session_id)
+            ask_zof_available = (
+                envelope.ask_zof_available
+                if envelope is not None
+                else current is not None and current.zof_delivery_attempt is not None
+            )
+            # Native injection finishes before the CLI runs. The server owns its terminal grant.
+            item_id = None
+            if ask_zof_available and current is not None and current.zof_delivery_attempt:
+                item_id, zof_delivery_attempt = (
+                    current.zof_input_item_id,
+                    current.zof_delivery_attempt,
+                )
+        else:
+            item_id = turn.get("pending_id")
+            attempt = turn.get("delivery_attempt_id")
+            ask_zof_available = (
+                turn.get("ask_zof_available") is True
+                and isinstance(item_id, str)
+                and bool(item_id)
+                and isinstance(attempt, str)
+                and bool(attempt)
+            )
+            if ask_zof_available and isinstance(attempt, str):
+                zof_delivery_attempt = attempt
+            else:
+                item_id = None
+        zof_input_item_id = item_id if isinstance(item_id, str) and item_id else None
 
         # The bridge dir, when the caller pinned it down or handed over the
         # labels it comes from. Deriving it any other way costs a server
@@ -6228,6 +6327,9 @@ def create_runner_app(
             current is not None
             and current.spec_entry is spec_entry
             and current.workflows_enabled == workflows_enabled
+            and current.ask_zof_available == ask_zof_available
+            and current.zof_input_item_id == zof_input_item_id
+            and current.zof_delivery_attempt == zof_delivery_attempt
             and current.routing_available == routing_stamp()
             and known_bridge_dir is None
         ):
@@ -6251,6 +6353,9 @@ def create_runner_app(
             current is not None
             and current.spec_entry is spec_entry
             and current.workflows_enabled == workflows_enabled
+            and current.ask_zof_available == ask_zof_available
+            and current.zof_input_item_id == zof_input_item_id
+            and current.zof_delivery_attempt == zof_delivery_attempt
             and current.routing_available == routing_stamp()
             and current.bridge_dir == bridge_dir
         ):
@@ -6295,10 +6400,18 @@ def create_runner_app(
                 current is not None
                 and current.spec_entry is spec_entry
                 and current.workflows_enabled == workflows_enabled
+                and current.ask_zof_available == ask_zof_available
+                and current.zof_input_item_id == zof_input_item_id
+                and current.zof_delivery_attempt == zof_delivery_attempt
                 and current.routing_available == routing_stamp()
                 and current.bridge_dir == bridge_dir
             ):
                 return
+
+        if ask_zof_available:
+            from omnigent.zof.ask_zof import ask_zof_schema
+
+            relay_schemas.append(ask_zof_schema())
 
         _captured_session_id = session_id
         # ponytail: one lock per relay; split by path only if recovery contention matters.
@@ -6308,6 +6421,8 @@ def create_runner_app(
             name: str,
             arguments: _JsonObject,
         ) -> _JsonObject:
+            if name == "ask_zof" and (not zof_input_item_id or not zof_delivery_attempt):
+                return {"error": "Zof requires a current authenticated chat message."}
             result_str = await ProxyMcpManager(
                 _captured_session_id,
                 server_client,
@@ -6315,6 +6430,8 @@ def create_runner_app(
                 execution_registry=mcp_execution_registry,
                 reattach_client_factory=mcp_reattach_client_factory,
                 compaction_admission_guard=_compaction_origin_guard(_captured_session_id),
+                zof_input_item_id=zof_input_item_id,
+                zof_delivery_attempt=zof_delivery_attempt,
             ).call_tool(relay_spec, name, arguments)
             try:
                 return cast(_JsonObject, _json.loads(result_str))
@@ -6417,7 +6534,10 @@ def create_runner_app(
                 # Native policy hooks can cache the relay URL/token at startup.
                 relay = current.relay
                 relay.update_tools(
-                    relay_schemas, _relay_tool_executor, managed_memory_tools=managed_memory_tools
+                    relay_schemas,
+                    _relay_tool_executor,
+                    managed_memory_tools=managed_memory_tools,
+                    bind_ask_zof_turn=zof_input_item_id is not None,
                 )
             else:
                 with scheduled_run_scope(None, session_id=session_id):
@@ -6425,6 +6545,7 @@ def create_runner_app(
                         bridge_dir=bridge_dir,
                         tools=relay_schemas,
                         managed_memory_tools=managed_memory_tools,
+                        bind_ask_zof_turn=zof_input_item_id is not None,
                         tool_executor=_relay_tool_executor,
                         loop=asyncio.get_running_loop(),
                         policy_client=server_client,
@@ -6446,6 +6567,9 @@ def create_runner_app(
             bridge_dir=bridge_dir,
             workflows_enabled=workflows_enabled,
             routing_available=relay_routing,
+            ask_zof_available=ask_zof_available,
+            zof_input_item_id=zof_input_item_id,
+            zof_delivery_attempt=zof_delivery_attempt,
         )
         # Close last: the new advertisement is already written, and
         # ClaudeNativeToolRelay.close only unlinks a tool_relay.json that
@@ -6962,6 +7086,14 @@ def create_runner_app(
         from omnigent.tools.browser_agent_tools import filter_turn_browser_tools
 
         _spec_tools = filter_turn_browser_tools(_spec_tools, msg_body)
+        current_task = asyncio.current_task()
+        zof_binding = _zof_tasks.get(current_task) if current_task and _zof_tasks else None
+        if zof_binding and zof_binding[0] == conv and not is_native_harness(harness_name):
+            from omnigent.zof.ask_zof import ask_zof_schema
+
+            ctx.zof_input_item_id = zof_binding[1]
+            zof_tool: _JsonObject = {"type": "function", "function": ask_zof_schema()}
+            _spec_tools = [*_spec_tools, zof_tool]
         _client_tools = cast(list[_JsonObject], msg_body.get("tools") or [])
         merged_tools = _merge_request_client_tools(_spec_tools, _client_tools)
         if merged_tools:
@@ -7682,12 +7814,23 @@ def create_runner_app(
                 else None
             )
             try:
-                async with client.stream(
-                    "POST",
-                    f"/v1/sessions/{conv_id}/events",
-                    json=event_body,
-                    timeout=None,
-                ) as harness_resp:
+                # The registered host uses its existing Neutral runner binding. Only the
+                # Neutral server can construct a Zof service request for this saved input.
+                if harness_name == "zof" and dispatch and dispatch.zof_input_item_id:
+                    stream_request = server_client.stream(
+                        "POST",
+                        f"/v1/sessions/{conv_id}/zof/answer",
+                        headers={"X-Omnigent-Input-Item-Id": dispatch.zof_input_item_id},
+                        timeout=None,
+                    )
+                else:
+                    stream_request = client.stream(
+                        "POST",
+                        f"/v1/sessions/{conv_id}/events",
+                        json=event_body,
+                        timeout=None,
+                    )
+                async with stream_request as harness_resp:
                     if harness_resp.status_code != 200:
                         if not _owns_live_turn():
                             return
@@ -7768,6 +7911,13 @@ def create_runner_app(
                             else:
                                 event = None
 
+                            if isinstance(event, dict):
+                                # The harness cannot supply runner lifecycle receipts.
+                                if event.get("type") == "input.zof_finished":
+                                    continue
+                                if "zof_finished_item" in event:
+                                    event.pop("zof_finished_item")
+                                    raw_sse_bytes = _encode_sse_event(event)
                             if not _owns_live_turn():
                                 _report_held_refusal()
                                 # Preserve a refused input without settling the successor's turn.
@@ -8070,6 +8220,9 @@ def create_runner_app(
                                             compaction_admission_guard=_compaction_origin_guard(
                                                 conv_id, _owns_live_turn
                                             ),
+                                            zof_input_item_id=dispatch.zof_input_item_id
+                                            if dispatch
+                                            else None,
                                         )
                                         _dispatch_tasks.append(
                                             _asyncio.create_task(
@@ -8686,6 +8839,8 @@ def create_runner_app(
                     _awaiting_approval = pending_approvals.has_pending(conversation_id)
                     _can_forward = (
                         not _native
+                        and not _sdk_zof_item(message_body)
+                        and not (_zof_tasks and _active_turns[conversation_id] in _zof_tasks)
                         and not _awaiting_approval
                         and conversation_id in _live_response_id
                     )
@@ -8739,6 +8894,7 @@ def create_runner_app(
                             )
                     return JSONResponse(
                         status_code=202,
+                        headers=_zof_acceptance_headers(message_body),
                         content={
                             "status": "buffered",
                             "detail": ("Message buffered; active turn will process it."),
@@ -8821,6 +8977,7 @@ def create_runner_app(
                     name=f"turn-{conversation_id}",
                 )
                 _active_turns[conversation_id] = _turn_task
+                _watch_zof_task(_turn_task, conversation_id, message_body)
                 _turn_task.add_done_callback(
                     _background_tasks.discard,
                 )
@@ -8828,6 +8985,7 @@ def create_runner_app(
 
                 return JSONResponse(
                     status_code=202,
+                    headers=_zof_acceptance_headers(message_body),
                     content={
                         "status": "accepted",
                         "detail": "Turn started.",

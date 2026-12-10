@@ -342,6 +342,7 @@ from omnigent.server.subagent_activity import (
     native_subagent_terminal_status,
     record_subagent_activity,
 )
+from omnigent.server.zof_turn import ZOF_TURNS_LABEL
 from omnigent.session_event_batch import (
     MAX_SESSION_EVENT_BATCH_EVENTS,
     MAX_SESSION_EVENT_REQUEST_BYTES,
@@ -380,6 +381,7 @@ from omnigent.util.session_lifecycle import (
     is_session_closed,
     title_without_closed_marker,
 )
+from omnigent.zof.human_input import browser_chat_actor
 
 # custom-lint: disable-next=workspace-scoped-cache -- lock; collision only serializes
 _retry_recovery_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
@@ -1151,6 +1153,26 @@ def register_events_routes(
         runner_id = getattr(conv, "runner_id", None)
         return isinstance(runner_id, str) and token_bound_runner_id(token) == runner_id
 
+    async def _finish_native_zof_turn(
+        conv: Conversation,
+        *,
+        response_id: str | None = None,
+    ) -> None:
+        if not conv.runner_id or not conv.labels.get(ZOF_TURNS_LABEL):
+            return
+        native = _native_coding_agent_for_session(conv)
+        if native is None or native.harness != "codex-native":
+            return
+        from omnigent.server.zof_native_turn import finish_native_zof_response
+
+        await asyncio.to_thread(
+            finish_native_zof_response,
+            conversation_store,
+            conv.id,
+            response_id,
+            runner_id=conv.runner_id,
+        )
+
     def _reporting_runner_id(
         request: Request | _RunnerEventContext | StartupInputContext,
     ) -> str | None:
@@ -1705,6 +1727,13 @@ def register_events_routes(
                 or body.type == _SLASH_COMMAND_TYPE
             )
         )
+        zof_human_actor = None
+        if isinstance(request, StartupInputContext) and request.zof_human_input:
+            zof_human_actor = user_id
+        elif isinstance(request, Request) and human_input:
+            zof_human_actor = await browser_chat_actor(
+                request, user_id, body, auth_provider, conversation_store, session_id
+            )
         interactive_run_id = (
             conv.labels.get(SCHEDULED_TASK_RUN_LABEL_KEY)
             if human_input and not conv.labels.get(SCHEDULED_TASK_ORIGIN_LABEL_KEY)
@@ -2080,6 +2109,7 @@ def register_events_routes(
                 user_id=user_id,
                 headers=request.headers,
                 first=False,
+                zof_human_input=zof_human_actor is not None,
                 factory_level_cap=forwarding_cap,
             )
             await startup.deliver_pending(request.app, session_id, current)
@@ -2386,6 +2416,7 @@ def register_events_routes(
                 user_id, session_id, LEVEL_OWNER, permission_store, conversation_store
             )
         if body.type in (_INTERRUPT_TYPE, _STOP_SESSION_TYPE):
+            await _finish_native_zof_turn(conv)
             recoverer = getattr(request.app.state, "host_session_recoverer", None)
             if recoverer is not None:
                 await asyncio.to_thread(recoverer.stop_recovery, conv)
@@ -2938,6 +2969,9 @@ def register_events_routes(
                 enabled=background_session_titles_enabled(request.headers),
                 on_direct_input=_direct_input,
                 on_input_receipt=_input_receipt if receipt_enabled else None,
+                bound_zof_mirror=bool(
+                    conv.labels.get(ZOF_TURNS_LABEL) and _has_bound_runner_authority(request, conv)
+                ),
             )
             return {"queued": False, "item_id": item_id}
         if body.type == _EXTERNAL_OUTPUT_TEXT_DELTA_TYPE:
@@ -2956,6 +2990,8 @@ def register_events_routes(
                     "external_session_interrupted data.response_id must be a string",
                     code=ErrorCode.INVALID_INPUT,
                 )
+            if _has_bound_runner_authority(request, conv):
+                await _finish_native_zof_turn(conv, response_id=response_id)
             _publish_interrupted(session_id, response_id=response_id)
             return {"queued": False}
         if body.type == _EXTERNAL_SESSION_SUPERSEDED_TYPE:
@@ -2966,6 +3002,8 @@ def register_events_routes(
                     "data.target_conversation_id",
                     code=ErrorCode.INVALID_INPUT,
                 )
+            if _has_bound_runner_authority(request, conv):
+                await _finish_native_zof_turn(conv)
             # The native move already happened; loop cleanup must not prevent its redirect.
             await _stop_superseded_loops(session_id, conversation_store)
             _publish_session_superseded(session_id, target_conversation_id.strip())
@@ -3184,6 +3222,8 @@ def register_events_routes(
             # A confirmed turn completion after a failure means a later turn
             # succeeded, so the earlier failure must not outlive it.
             turn_completed = status == "idle" and data.get("turn_completed") is True
+            if status in {"idle", "failed"} and _has_bound_runner_authority(request, conv):
+                await _finish_native_zof_turn(conv, response_id=response_id)
             recoverer = getattr(request.app.state, "host_session_recoverer", None)
             recovery_terminal = turn_completed
             if recoverer is not None and status == "idle":
@@ -4456,6 +4496,7 @@ def register_events_routes(
             artifact_store=artifact_store,
             has_mcp_servers=_has_mcp_servers,
             created_by=created_by,
+            zof_human_actor=zof_human_actor,
             native_shell_authorized=native_shell_authorized,
             runner_router=runner_router,
             native_terminal_ready=native_terminal_ready,

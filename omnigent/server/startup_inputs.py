@@ -16,7 +16,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from starlette.datastructures import Headers
 
-from omnigent.db.account_authority import account_authority_scope
+from omnigent.db.account_authority import account_authority_scope, account_generation
 from omnigent.db.db_models import current_workspace_id, workspace_scope
 from omnigent.entities.conversation import (
     Conversation,
@@ -210,6 +210,7 @@ class StartupInputContext:
     factory_level_cap: int | None = None
     #: Set when a native continuation had closed the session's queue at the claim.
     deferred: bool = False
+    zof_human_input: bool = False
 
     async def is_disconnected(self) -> bool:
         return False
@@ -533,6 +534,7 @@ class ManagedStartupInputs:
         headers: Headers,
         first: bool = True,
         automatic: str | None = None,
+        zof_human_input: bool = False,
         factory_level_cap: int | None = None,
         delivery_claim: DeliveryClaim | None = None,
     ) -> ConversationItem:
@@ -569,6 +571,11 @@ class ManagedStartupInputs:
         item = _build_new_item(event, PENDING_INPUT_RESPONSE_ID, created_by=user_id).model_copy(
             update={"stable_id": input_id, "status": "in_progress"}
         )
+        browser_stamp = None
+        if zof_human_input and user_id is not None:
+            from omnigent.zof.human_input import browser_identity
+
+            browser_stamp = browser_identity(user_id, account_generation(user_id))
         item.data = item.data.model_copy(
             update={
                 "startup_options": StartupInputOptions(
@@ -576,6 +583,7 @@ class ManagedStartupInputs:
                     tools=event.tools,
                     background_titles_enabled=background_session_titles_enabled(headers),
                     scheduled_run=current_scheduled_run(),
+                    zof_browser_identity=browser_stamp,
                     automatic=automatic,
                     factory_level_cap=factory_level_cap,
                 )
@@ -1300,6 +1308,7 @@ class ManagedStartupInputs:
                 or current.status != "in_progress"
             ):
                 return
+            item = current
             options = (
                 item.data.startup_options
                 if isinstance(item.data, (MessageData, SlashCommandData))
@@ -1330,7 +1339,25 @@ class ManagedStartupInputs:
                 input_id=item.id,
                 dispatch_id=dispatch_id,
             )
-            response = await self.dispatch(context, session_id, event)
+            authority = None
+            if options and options.zof_browser_identity and item.created_by:
+                from omnigent.zof.copilot_client import load_settings
+                from omnigent.zof.human_input import browser_identity
+
+                permissions = getattr(app.state, "permission_store", None)
+                if permissions is not None and load_settings() is not None:
+                    account = await asyncio.to_thread(permissions.get_user, item.created_by)
+                    if (
+                        account
+                        and browser_identity(item.created_by, account.account_generation)
+                        == options.zof_browser_identity
+                    ):
+                        context.zof_human_input = True
+                        authority = account_authority_scope(
+                            item.created_by, account.account_generation
+                        )
+            with authority or contextlib.nullcontext():
+                response = await self.dispatch(context, session_id, event)
             if response.get("denied"):
                 raise ValueError(str(response.get("reason", "Input denied by policy")))
             if context.submitted:

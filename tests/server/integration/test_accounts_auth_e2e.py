@@ -50,6 +50,7 @@ def _build_app(
     monkeypatch: pytest.MonkeyPatch,
     *,
     init_admin_password: str | None,
+    managed: bool = False,
 ) -> FastAPI:
     """Build a production-shaped accounts-mode FastAPI app.
 
@@ -110,6 +111,8 @@ def _build_app(
     )
 
     auth_provider = create_auth_provider()
+    from omnigent.server.managed_hosts import parse_sandbox_config
+
     account_store = SqlAlchemyAccountStore(db_url)
     return create_app(
         agent_store=agent_store,
@@ -122,13 +125,29 @@ def _build_app(
         host_store=host_store,
         auth_provider=auth_provider,
         account_store=account_store,
+        sandbox_config=parse_sandbox_config(
+            {
+                "provider": "modal",
+                "server_url": "https://managed.example.test",
+                "modal": {"image": "example/host"},
+            }
+        )
+        if managed
+        else None,
     )
 
 
 @pytest.fixture()
-def accounts_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
+def accounts_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> FastAPI:
     """Accounts-mode app with admin pre-seeded."""
-    return _build_app(tmp_path, monkeypatch, init_admin_password=_ADMIN_PASSWORD)
+    return _build_app(
+        tmp_path,
+        monkeypatch,
+        init_admin_password=_ADMIN_PASSWORD,
+        managed=getattr(request, "param", False),
+    )
 
 
 @pytest.fixture()
@@ -328,6 +347,149 @@ async def test_login_returns_session_cookie(
         "mark_logged_in",
         "accepts_generation",
     } <= off_loop_account_calls
+
+
+@pytest.mark.parametrize("accounts_app", [True], indirect=True)
+async def test_only_browser_authored_chat_inputs_survive_queued_delivery(
+    client: httpx.AsyncClient, accounts_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from omnigent.db.account_authority import account_authority_scope, account_generation
+    from omnigent.entities.conversation import MessageData
+    from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER
+    from omnigent.server.routes.sessions import routes_core
+    from omnigent.server.session_journal import open_store
+    from omnigent.server.startup_inputs import ManagedStartupInputs
+    from tests.server.helpers import create_test_agent
+
+    monkeypatch.setenv("ZOF_COPILOT_URL", "https://copilot.example.test")
+    monkeypatch.setenv("ZOF_TENANT_ID", "test")
+    credentials = {"username": _ADMIN_USERNAME, "password": _ADMIN_PASSWORD}
+
+    async def hold_launch(**_):
+        pass
+
+    monkeypatch.setattr(routes_core, "_run_managed_launch", hold_launch)
+    browser = await _login(client, **credentials)
+    agent = await create_test_agent(client)
+    text = {"role": "user", "content": [{"type": "input_text", "text": "First question"}]}
+    create = await client.post(
+        "/v1/sessions",
+        headers=_cookie_header(browser),
+        json={
+            "agent_id": agent["id"],
+            "host_type": "managed",
+            "initial_input": {"type": "message", "data": text},
+        },
+    )
+    assert create.status_code == 201, create.text
+    session_id = create.json()["id"]
+    startup = accounts_app.state.startup_inputs
+    saved = startup.conversations.list_pending_inputs(session_id)
+    assert len(saved) == 1 and isinstance(saved[0].data, MessageData)
+    assert saved[0].data.startup_options and saved[0].data.startup_options.zof_browser_identity
+
+    # The CLI registers its host with this credential, and the host passes it to
+    # its runner. Moving it from Authorization into Cookie must not elevate it.
+    cli = await client.post("/auth/login", json={**credentials, "issue_refresh": True})
+    assert cli.status_code == 200
+    cookie_name = next(iter(browser))
+    host = {cookie_name: cli.json()["token"]}
+    actor_cookie = _cookie_header(browser)
+    # Old sessions and the owner bearer issued to a managed runner have no browser purpose.
+    from omnigent.server.oidc import mint_session_cookie
+
+    generation = accounts_app.state.permission_store.get_user(_ADMIN_USERNAME).account_generation
+    legacy = mint_session_cookie(
+        _ADMIN_USERNAME,
+        bytes.fromhex(_COOKIE_SECRET_HEX),
+        1,
+        "accounts",
+        account_generation=generation,
+    )
+    with account_authority_scope(_ADMIN_USERNAME, generation):
+        managed = accounts_app.state.mcp_registry_auth.mint_runner_token(_ADMIN_USERNAME, 1800)
+    assert managed
+    sources = [
+        (actor_cookie, {}, True),
+        (
+            _cookie_header(host),
+            {
+                "startup_options": {
+                    "zof_browser_identity": saved[0].data.startup_options.zof_browser_identity
+                }
+            },
+            False,
+        ),
+        ({**actor_cookie, RUNNER_TUNNEL_TOKEN_HEADER: "runner"}, {}, False),
+        (_cookie_header({cookie_name: legacy}), {}, False),
+        (_cookie_header({cookie_name: managed}), {}, False),
+        ({"cookie": "", "authorization": f"Bearer {browser[cookie_name]}"}, {}, False),
+        (actor_cookie, {"origin": "loop"}, False),
+        (actor_cookie, {"is_meta": True}, False),
+    ]
+    for index, (headers, extra, _) in enumerate(sources):
+        result = await client.post(
+            f"/v1/sessions/{session_id}/events",
+            headers=headers,
+            json={
+                "type": "message",
+                "data": {
+                    **text,
+                    "content": [{"type": "input_text", "text": f"Question {index}"}],
+                    **extra,
+                },
+            },
+        )
+        assert result.status_code == 202, result.text
+    # Opening a saved workflow on a registered host sends an untagged first
+    # POST after the workflow's plan is already durable.
+    journal = open_store(startup.conversations)
+    assert journal is not None
+    journal.append(
+        session_id,
+        "plan",
+        {"name": "Example", "steps": [{"id": "read", "name": "Read"}], "source": "workflow"},
+        idempotency_key="workflow:initial-plan",
+        workflow_id="1" * 32,
+    )
+    follow = await client.post(
+        f"/v1/sessions/{session_id}/events",
+        headers=actor_cookie,
+        json={
+            "type": "message",
+            "data": {**text, "content": [{"type": "input_text", "text": "Workflow prompt"}]},
+        },
+    )
+    assert follow.status_code == 202, follow.text
+    saved = startup.conversations.list_pending_inputs(session_id)
+
+    # A new worker must recover provenance without the admitting request.
+    recovered = {}
+    worker = ManagedStartupInputs(startup.conversations, accounts_app.state.host_registry)
+
+    async def capture(context, session_id, event):
+        recovered[event.data["content"][0]["text"]] = context.zof_human_input
+        if context.zof_human_input:
+            assert account_generation(_ADMIN_USERNAME) == generation
+        return {"queued": True}
+
+    worker.dispatch = capture
+    for item in saved:
+        await worker._deliver(accounts_app, session_id, item)
+    assert recovered == {
+        "First question": True,
+        "Workflow prompt": False,
+        **{f"Question {i}": human for i, (_, _, human) in enumerate(sources)},
+    }
+    # A queued message cannot acquire the authority of a later account session.
+    rotated = await client.post(
+        "/auth/users/me/password",
+        headers=actor_cookie,
+        json={"old_password": _ADMIN_PASSWORD, "new_password": "replaced-secret-123"},
+    )
+    assert rotated.status_code == 204, rotated.text
+    await worker._deliver(accounts_app, session_id, saved[0])
+    assert recovered["First question"] is False
 
 
 async def test_concurrent_logins_verify_one_password_at_a_time(

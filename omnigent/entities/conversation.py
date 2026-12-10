@@ -357,6 +357,10 @@ class StartupInputOptions(BaseModel):
     scheduled_run: ScheduledRunLogContext | None = None
     #: What sent the input without anyone typing it, e.g. ``"ticket_update"``.
     automatic: str | None = None
+    #: Fingerprint of the admitted browser identity, retained only for queued delivery.
+    zof_browser_identity: SkipJsonSchema[str | None] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     #: Server-only cap retained with a forwarded input, never copied from client options.
     factory_level_cap: SkipJsonSchema[int | None] = None
 

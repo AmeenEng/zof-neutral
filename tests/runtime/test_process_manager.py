@@ -223,6 +223,21 @@ def test_build_harness_spawn_env_strips_binding_token_with_overrides(
     assert env["PATH_MARKER_FOR_TEST"] == "marker-value"  # AP env inherited
 
 
+@pytest.mark.parametrize("overrides", [None, {"ZOF_COPILOT_SERVICE_TOKEN": "override-value"}])
+def test_zof_service_token_stays_on_the_server(monkeypatch, overrides):
+    monkeypatch.setattr(
+        "os.environ",
+        {
+            "ZOF_COPILOT_SERVICE_TOKEN": "fixture-server-value",
+            "UNRELATED_FIXTURE_VALUE": "preserved",
+        },
+    )
+    result = _build_harness_spawn_env(overrides)
+    service_token_removed = "ZOF_COPILOT_SERVICE_TOKEN" not in result
+    assert service_token_removed
+    assert result["UNRELATED_FIXTURE_VALUE"] == "preserved"
+
+
 def test_build_harness_spawn_env_strips_binding_token_without_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

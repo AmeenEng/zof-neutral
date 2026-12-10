@@ -110,6 +110,7 @@ OMNIGENT_HARNESSES = frozenset(
         "pi-native",
         "qwen",
         "qwen-native",
+        "zof",
     },
 )
 # User-facing aliases accepted in specs and normalized before runtime dispatch.

@@ -1515,6 +1515,7 @@ class ClaudeNativeToolRelay:
         tool_executor: ToolExecutor,
         *,
         managed_memory_tools: frozenset[str] = frozenset(),
+        bind_ask_zof_turn: bool = False,
     ) -> None:
         """Refresh tools on the owning event loop without changing cached relay credentials.
 
@@ -1526,6 +1527,10 @@ class ClaudeNativeToolRelay:
             "tools": _normalize_relay_tool_specs(tools, managed_memory_tools),
             "updated_at": time.time(),
         }
+        if bind_ask_zof_turn:
+            relay_info["ask_zof_turn"] = secrets.token_urlsafe(32)
+        else:
+            relay_info.pop("ask_zof_turn", None)
         _write_json_file(self._bridge_dir / _TOOL_RELAY_FILE, relay_info)
         self._relay_info = relay_info
         self._managed_memory_tools = managed_memory_tools
@@ -8842,6 +8847,7 @@ def start_tool_relay(
     bridge_dir: Path,
     tools: list[_JsonObject],
     managed_memory_tools: frozenset[str] = frozenset(),
+    bind_ask_zof_turn: bool = False,
     tool_executor: ToolExecutor,
     loop: asyncio.AbstractEventLoop,
     policy_client: httpx.AsyncClient | None = None,
@@ -8879,7 +8885,7 @@ def start_tool_relay(
     token = secrets.token_urlsafe(32)
     closed = threading.Event()
 
-    async def _execute_current_tool(name: str, arguments: _JsonObject) -> object:
+    async def _execute_current_tool(zof_turn: object, name: str, arguments: _JsonObject) -> object:
         # The token proves only that the caller runs as the session user,
         # which any command the agent runs does. The MCP bridge forwards only
         # advertised names, so refuse the rest. Check and pick the executor in
@@ -8892,6 +8898,8 @@ def start_tool_relay(
                 extra={"session_id": session_id},
             )
             return {"error": f"unknown tool: {name!r}"}
+        if name == "ask_zof" and zof_turn != relay._relay_info.get("ask_zof_turn"):
+            return {"error": "The Zof turn changed."}
         return await relay._tool_executor(name, arguments)
 
     handler_cls = _tool_relay_handler_factory(
@@ -8917,6 +8925,8 @@ def start_tool_relay(
     }
     if session_id is not None:
         relay_info["session_id"] = session_id
+    if bind_ask_zof_turn:
+        relay_info["ask_zof_turn"] = secrets.token_urlsafe(32)
     _write_json_file(bridge_dir / _TOOL_RELAY_FILE, relay_info)
     # token_urlsafe's alphabet is [A-Za-z0-9_-], safe inside single quotes.
     # Hooks source this file whenever they run, so it is replaced whole.
@@ -9224,7 +9234,7 @@ def _claude_memory_permission(payload: _JsonObject, managed_tools: frozenset[str
 
 def _tool_relay_handler_factory(
     token: str,
-    tool_executor: ToolExecutor,
+    tool_executor: Callable[[object, str, _JsonObject], Awaitable[object]],
     loop: asyncio.AbstractEventLoop,
     *,
     closed: threading.Event | None = None,
@@ -9361,7 +9371,11 @@ def _tool_relay_handler_factory(
             with mutation, selectors.DefaultSelector() as connection_monitor:
                 connection_monitor.register(self.connection, selectors.EVENT_READ)
                 result = _run_relay_tool(
-                    tool_executor, loop, name, arguments, keep_alive=keep_alive
+                    functools.partial(tool_executor, payload.get("ask_zof_turn")),
+                    loop,
+                    name,
+                    arguments,
+                    keep_alive=keep_alive,
                 )
             with contextlib.suppress(OSError):
                 self.wfile.write(json.dumps(result).encode("utf-8") + b"\n")
@@ -9856,6 +9870,19 @@ def _stdio_jsonrpc_loop(
         if method == "tools/list":
             _startup_trace.record("tools_list_received")
         if request_slots.acquire(blocking=False):
+            params = message.get("params")
+            if (
+                method == "tools/call"
+                and isinstance(params, dict)
+                and params.get("name") == "ask_zof"
+            ):
+                # Bind at ingress, before this request waits for its worker thread.
+                params = {
+                    **params,
+                    "ask_zof_turn": _read_json_file(bridge_dir / _TOOL_RELAY_FILE).get(
+                        "ask_zof_turn"
+                    ),
+                }
             cancelled = threading.Event()
             with pending_lock:
                 pending_calls[json.dumps(request_id)] = cancelled
@@ -9864,7 +9891,7 @@ def _stdio_jsonrpc_loop(
                 args=(
                     request_id,
                     method,
-                    message.get("params"),
+                    params,
                     use_content_length,
                     cancelled,
                 ),
@@ -10162,6 +10189,13 @@ def _call_mcp_tool(
         return _mcp_error(f"unknown tool: {name!r}")
     if not isinstance(arguments, dict):
         arguments = {}
+    if name == "ask_zof":
+        scope = (
+            params["ask_zof_turn"]
+            if "ask_zof_turn" in params
+            else _read_json_file(bridge_dir / _TOOL_RELAY_FILE).get("ask_zof_turn")
+        )
+        return _call_relay_tool(bridge_dir, name, arguments, zof_turn=scope)
     return _call_relay_tool(bridge_dir, name, arguments)
 
 
@@ -10201,6 +10235,8 @@ def _call_relay_tool(
     bridge_dir: Path,
     name: str,
     arguments: _JsonObject,
+    *,
+    zof_turn: object = None,
 ) -> _JsonObject:
     """
     Call the active harness turn's tool relay.
@@ -10216,7 +10252,10 @@ def _call_relay_tool(
     url = relay.get("url")
     if not isinstance(token, str) or not isinstance(url, str):
         return _mcp_error("active Omnigent tool relay is missing url/token")
-    payload = json.dumps({"name": name, "arguments": arguments}).encode("utf-8")
+    body: _JsonObject = {"name": name, "arguments": arguments}
+    if name == "ask_zof":
+        body["ask_zof_turn"] = zof_turn
+    payload = json.dumps(body).encode("utf-8")
     req = request.Request(
         f"{url}/tool",
         data=payload,

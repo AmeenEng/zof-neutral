@@ -1,0 +1,7 @@
+spec_version: 1
+name: zof
+description: Ask Zof Copilot for advice, explanations, and reviews.
+executor:
+  type: omnigent
+  config:
+    harness: zof
