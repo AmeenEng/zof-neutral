@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from unittest.mock import Mock
 
 import click
 import pytest
@@ -65,9 +66,29 @@ def test_in_memory_sqlite_is_not_checked() -> None:
 
 
 def test_malformed_url_raises_click_exception() -> None:
-    """A URL SQLAlchemy cannot parse surfaces as a CLI error, not a traceback."""
-    with pytest.raises(click.ClickException, match="Invalid database URL"):
-        _require_existing_sqlite_db("not a database url")
+    """A malformed connection string never appears in the error."""
+    malformed = "fixture:dummy-parse-password@db.example.invalid/test"
+    with pytest.raises(click.ClickException, match="Invalid database URL") as error:
+        _require_existing_sqlite_db(malformed)
+    assert "dummy-parse-password" not in str(error.value)
+
+
+def test_db_upgrade_keeps_connection_credentials_out_of_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The operator sees progress while the migration receives the unchanged URL."""
+    url = "postgresql://fixture:dummy-upgrade-password@db.example.invalid/test"
+    engine = Mock()
+    migrate = Mock()
+    monkeypatch.setattr("sqlalchemy.create_engine", lambda uri: engine)
+    monkeypatch.setattr("omnigent.db.utils._run_migrations", migrate)
+
+    result = CliRunner().invoke(cli, ["debug", "db-upgrade", url])
+
+    assert result.exit_code == 0
+    migrate.assert_called_once_with(engine, url)
+    assert "Upgrade complete." in result.output
+    assert "dummy-upgrade-password" not in result.output
 
 
 def test_db_upgrade_command_reports_missing_path(tmp_path: Path) -> None:
