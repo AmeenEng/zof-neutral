@@ -1524,8 +1524,8 @@ def _require_existing_sqlite_db(db_uri: str) -> None:
 
     try:
         url = make_url(db_uri)
-    except ArgumentError as exc:
-        raise click.ClickException(f"Invalid database URL {db_uri!r}: {exc}") from exc
+    except (ArgumentError, ValueError):
+        raise click.ClickException("Invalid database URL. Check its format.") from None
     if url.get_backend_name() != "sqlite":
         return
     # ``url.database`` is the filesystem path for file-backed SQLite; None or
@@ -13562,10 +13562,11 @@ def debug_db_upgrade(url: str) -> None:
     """
     from sqlalchemy import create_engine
 
-    from omnigent.db.utils import _run_migrations
+    from omnigent.db.utils import _run_migrations, normalize_database_url
 
+    url = normalize_database_url(url)
     _require_existing_sqlite_db(url)
-    click.echo(f"Upgrading {url} ...")
+    click.echo("Upgrading database schema ...")
     engine = create_engine(url)
     try:
         _run_migrations(engine, url)

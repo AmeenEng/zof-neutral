@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import traceback
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -856,49 +857,34 @@ def test_initialize_or_verify_schema_auto_migrates_when_stale(
         engine.dispose()
 
 
+@pytest.mark.parametrize("migration_raises", [True, False], ids=["driver-failure", "still-behind"])
 def test_initialize_or_verify_schema_reports_manual_retry_when_auto_migration_fails(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, migration_raises: bool
 ) -> None:
-    """
-    If automatic migration fails, startup still terminates, but with
-    an actionable message that includes the stale revision, expected
-    head, DB URL, and manual ``omnigent debug db-upgrade`` retry command.
-    """
-    db_path = tmp_path / "stale_failure.db"
+    """A failed upgrade reports the revision and retry command without exposing credentials."""
     stale_revision = "8a4f1e9c2b07"
-    uri = _make_db_at_revision(db_path, stale_revision)
-    head = _get_head_db_revision(uri)
+    sqlite_uri = _make_db_at_revision(tmp_path / "stale_failure.db", stale_revision)
+    password = "dummy-migration-password"
+    db_uri = f"postgresql+psycopg://fixture:{password}@db.example.invalid/test"
+    head = _get_head_db_revision(db_uri)
     assert stale_revision != head
 
-    def _fail_migration(*_args: object, **_kwargs: object) -> None:
-        raise RuntimeError("boom")
+    def _fail_migration(engine: Engine, url: str) -> None:
+        if migration_raises:
+            raise RuntimeError(f"Driver could not upgrade {url}")
 
     monkeypatch.setattr("omnigent.db.utils._run_migrations", _fail_migration)
-
-    engine = create_engine(uri)
+    engine = create_engine(sqlite_uri)
     try:
         with pytest.raises(RuntimeError) as exc_info:
-            _initialize_or_verify_schema(engine, uri)
+            _initialize_or_verify_schema(engine, db_uri)
     finally:
         engine.dispose()
 
     msg = str(exc_info.value)
-    assert stale_revision in msg, (
-        f"Error message must include the stale revision so the "
-        f"operator can confirm the diagnosis. Got: {msg!r}"
-    )
-    assert head in msg, (
-        f"Error message must include the expected head so the operator knows the gap. Got: {msg!r}"
-    )
-    assert "omnigent debug db-upgrade" in msg, (
-        f"Error message must include the literal upgrade command "
-        f"the operator can run manually. Got: {msg!r}"
-    )
-    assert uri in msg, (
-        f"Error message must include the database URL so the "
-        f"command is copy-pastable. Got: {msg!r}"
-    )
+    assert stale_revision in msg and head in msg
+    assert "omnigent debug db-upgrade" in msg
+    assert password not in "".join(traceback.format_exception(exc_info.value))
 
 
 def test_initialize_or_verify_schema_reports_database_from_newer_build(

@@ -428,7 +428,7 @@ WORKDIR /root
 CMD ["sleep", "infinity"]
 
 # ── Server runtime (default target) ─────────────────────
-FROM python:${PYTHON_VERSION}-slim AS runtime
+FROM python:${PYTHON_VERSION}-slim AS server-runtime
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -463,3 +463,11 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD curl -fsS "http://127.0.0.1:${PORT}/health" || exit 1
 
 CMD ["python", "/app/entrypoint.py"]
+
+# The pilot bundles its public configuration; other server deployments keep the stock image.
+FROM server-runtime AS azure-pilot
+COPY deploy/azure/config.yaml /app/deploy/azure/config.yaml
+COPY deploy/azure/branding-assets/ /app/deploy/azure/branding-assets/
+COPY deploy/azure/agents/zof/ /app/deploy/azure/agents/zof/
+
+FROM server-runtime AS runtime
