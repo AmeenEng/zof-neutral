@@ -28,7 +28,14 @@ The pilot pins built-in accounts. An empty database gets the initial `admin` acc
 
 ### Connect a personal Zof Console account
 
-Set `ZOF_CONSOLE_ORIGIN` on the Neutral server to the trusted Console HTTPS origin. A local verifier may explicitly use HTTP on `127.0.0.1` or `[::1]`. Console must host the `zof-neutral` device client restricted to `copilot:read`. The Azure Key Vault references above supply deployment settings. Personal device grants live in Neutral’s per-user CredentialStore and require a working runtime cipher. Set `OMNIGENT_CREDENTIAL_CIPHER=kms` with `OMNIGENT_CREDENTIAL_KMS_KEY_ID`, the `kms` extra and AWS access to encrypt and decrypt with that key. For Vault Transit, set `OMNIGENT_CREDENTIAL_CIPHER=vault`, `OMNIGENT_CREDENTIAL_VAULT_KEY` (a derived key), `VAULT_ADDR` and `VAULT_TOKEN`, with the `vault` extra and Transit encrypt/decrypt access. `OMNIGENT_CREDENTIAL_VAULT_MOUNT` defaults to `transit`. Set the server image build argument `OMNIGENT_EXTRAS` to include the selected extra.
+Pass the trusted HTTPS `ZOF_CONSOLE_ORIGIN` and `OMNIGENT_CREDENTIAL_CIPHER` to `deploy.sh` on each release that offers workspace sign-in. The script builds the selected credential-store SDK into the image. Console must serve the `zof-neutral` device client with the single `copilot:read` scope.
+
+| Cipher | Additional secrets in the pilot’s Azure Key Vault |
+| --- | --- |
+| `vault` | `neutral-transit-address` holds the HTTPS address, `neutral-transit-key` names a derived key, and `neutral-transit-token` grants encrypt/decrypt access on that key. Set `OMNIGENT_CREDENTIAL_VAULT_MOUNT` when the mount differs from `transit`. |
+| `kms` | `neutral-kms-key` and `neutral-kms-region` identify the key. `neutral-kms-profile` contains the AWS shared credentials file with a `[default]` profile authorized for encrypt/decrypt on that key. The server reads the profile from a secret volume. The credential owner maintains its rotation. |
+
+The pilot identity needs read access to the selected secrets. Run `deploy.sh --dry-run` to inspect the image build arguments and secret references before rollout.
 
 Sign in to Neutral, open **Settings → Integrations → Zof**, and approve the displayed code in Console under the intended account and company. Return to Neutral and verify the connected company. **Disconnect** revokes that personal grant.
 

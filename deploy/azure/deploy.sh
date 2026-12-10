@@ -10,6 +10,26 @@ for key in AZ_SUBSCRIPTION_ID AZ_RESOURCE_GROUP AZ_LOCATION AZ_ACR_NAME AZ_CONTA
     [[ -n "${!key:-}" ]] || die "Missing $key"
 done
 [[ $AZ_APP_NAME =~ ^[a-z]([a-z0-9-]{0,30}[a-z0-9])?$ && $AZ_APP_NAME != *--* ]] || die "Invalid Container App name"
+cipher=${OMNIGENT_CREDENTIAL_CIPHER:-}
+console_origin=${ZOF_CONSOLE_ORIGIN:-}
+if [[ -n $cipher || -n $console_origin ]]; then
+    [[ $cipher == vault || $cipher == kms ]] || die 'Set OMNIGENT_CREDENTIAL_CIPHER to vault or kms for workspace sign-in'
+    python3 - <<'PY'
+import os
+from urllib.parse import urlsplit
+
+raw = os.environ.get("ZOF_CONSOLE_ORIGIN", "")
+try:
+    url = urlsplit(raw)
+    valid = (raw.isascii() and raw.isprintable() and not any(c in raw for c in " #?\\")
+             and url.scheme == "https" and url.hostname and url.username is None
+             and url.path in ("", "/") and url.port != 0)
+except ValueError:
+    valid = False
+if not valid:
+    raise SystemExit("Set ZOF_CONSOLE_ORIGIN to the bare HTTPS origin of the trusted Console")
+PY
+fi
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 sha=$(git -C "$root" rev-parse HEAD)
 tmp=$(mktemp -d)
@@ -47,6 +67,10 @@ db_host=$(lookup 'postgres.example.invalid' postgres flexible-server show "${gro
 db_public=$(lookup Disabled postgres flexible-server show "${group[@]}" --name "$AZ_POSTGRES_SERVER" --query network.publicNetworkAccess)
 owner=$(lookup '' containerapp list "${group[@]}" --query "[?name=='$AZ_APP_NAME'].not_null(tags.pilotOwner, 'unmanaged') | [0]")
 [[ -z $owner || $owner == zof-neutral ]] || die 'An existing app with this name is outside the pilot'
+if [[ $owner == zof-neutral && -z $cipher ]]; then
+    existing=$(lookup 0 containerapp show "${group[@]}" --name "$AZ_APP_NAME" --query "length(properties.template.containers[?name=='$AZ_APP_NAME'].env[] | [?name=='ZOF_CONSOLE_ORIGIN' || name=='OMNIGENT_CREDENTIAL_CIPHER'])")
+    [[ $existing == 0 ]] || die 'This pilot already has workspace sign-in settings; supply its Console origin and cipher to retain them'
+fi
 [[ -n $env_id && -n $identity && -n $registry && $vault == https://* && -n $db_host && -n $domain ]] || die 'Incomplete Azure resource metadata'
 [[ $exposure == public && $region == "$AZ_LOCATION" && $storage == ReadWrite && $db_public == Disabled ]] || die 'Check public environment ingress, location, writable Azure Files mount and private PostgreSQL'
 shopt -s nocasematch
@@ -63,7 +87,7 @@ if [[ $dry == false ]]; then
     done
 fi
 digest=$(lookup "sha256:$(printf '%064d' 0)" acr build "${group[@]}" --registry "$AZ_ACR_NAME" --file "$tmp/source/deploy/docker/Dockerfile" \
-    --target azure-pilot --platform linux/amd64 --image "$AZ_APP_NAME:$sha" --no-logs \
+    --target azure-pilot --platform linux/amd64 --build-arg "OMNIGENT_EXTRAS=$cipher" --image "$AZ_APP_NAME:$sha" --no-logs \
     --query "(outputImages || properties.outputImages)[?repository=='$AZ_APP_NAME' && tag=='$sha'].digest | [0]" "$tmp/source")
 [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]] || die 'ACR build returned no matching image digest'
 image="$registry/$AZ_APP_NAME@$digest"
@@ -91,6 +115,25 @@ settings = {
     "OMNIGENT_BUILTIN_AGENT_DIRS": "/app/deploy/azure/agents/zof:/app/deploy/azure/agents/claude-advisory",
     "OMNIGENT_CONFIG": "/app/deploy/azure/config.yaml", "PILOT_DB_HOST": db_host,
 }
+cipher = os.environ.get("OMNIGENT_CREDENTIAL_CIPHER")
+volumes = [{"name": "data", "storageType": "AzureFile", "storageName": os.environ["AZ_ENV_STORAGE_NAME"]}]
+mounts = [{"volumeName": "data", "mountPath": "/data"}]
+if cipher:
+    settings.update(ZOF_CONSOLE_ORIGIN=os.environ["ZOF_CONSOLE_ORIGIN"],
+                    OMNIGENT_CREDENTIAL_CIPHER=cipher)
+if cipher == "vault":
+    secrets.update(VAULT_ADDR="neutral-transit-address", VAULT_TOKEN="neutral-transit-token",
+                   OMNIGENT_CREDENTIAL_VAULT_KEY="neutral-transit-key")
+    settings["OMNIGENT_CREDENTIAL_VAULT_MOUNT"] = os.environ.get("OMNIGENT_CREDENTIAL_VAULT_MOUNT") or "transit"
+elif cipher == "kms":
+    secrets.update(OMNIGENT_CREDENTIAL_KMS_KEY_ID="neutral-kms-key", AWS_DEFAULT_REGION="neutral-kms-region")
+    settings["AWS_SHARED_CREDENTIALS_FILE"] = "/var/run/neutral-kms/credentials"
+    mounts.append({"volumeName": "kms-credentials", "mountPath": "/var/run/neutral-kms"})
+    volumes.append({"name": "kms-credentials", "storageType": "Secret",
+                    "secrets": [{"secretRef": "neutral-kms-profile", "path": "credentials"}]})
+secret_names = list(secrets.values())
+if cipher == "kms":
+    secret_names.append("neutral-kms-profile")
 # Check prerequisites in the server process before the public setup route can exist.
 guard = """import os
 from sqlalchemy.engine import make_url
@@ -112,7 +155,7 @@ container = {
     "resources": {"cpu": 1, "memory": "2Gi"},
     "env": ([{"name": k, "secretRef": v} for k, v in secrets.items()]
             + [{"name": k, "value": v} for k, v in settings.items()]),
-    "volumeMounts": [{"volumeName": "data", "mountPath": "/data"}],
+    "volumeMounts": mounts,
     "probes": [{"type": kind, "httpGet": probe, "periodSeconds": period, "timeoutSeconds": 5, "failureThreshold": failures}
                for kind, period, failures in [("Startup", 10, 30), ("Readiness", 10, 3), ("Liveness", 30, 3)]],
 }
@@ -126,9 +169,9 @@ app = {
                     "traffic": [{"latestRevision": True, "weight": 100}]},
         "registries": [{"server": registry, "identity": identity}],
         "identitySettings": [{"identity": identity, "lifecycle": "None"}],
-        "secrets": [{"name": v, "keyVaultUrl": f"{vault.rstrip('/')}/secrets/{v}", "identity": identity} for v in secrets.values()],
+        "secrets": [{"name": v, "keyVaultUrl": f"{vault.rstrip('/')}/secrets/{v}", "identity": identity} for v in secret_names],
     }, "template": {"containers": [container], "scale": {"minReplicas": 1, "maxReplicas": 1},
-                    "volumes": [{"name": "data", "storageType": "AzureFile", "storageName": os.environ["AZ_ENV_STORAGE_NAME"]}]}},
+                    "volumes": volumes}},
 }
 json.dump({"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
            "contentVersion": "1.0.0.0", "resources": [app]}, sys.stdout, indent=2)
