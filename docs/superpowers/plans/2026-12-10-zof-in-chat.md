@@ -96,7 +96,7 @@ git commit -m "docs: record session id, ask_zof delivery and session host findin
   - `test_stream_chat_midstream_disconnect_raises_unavailable`: the transport raises after the first delta. The caller gets `"Hel"`, then `ZofCopilotError(kind="unavailable")`.
   - `test_chat_sync_returns_text`
 - [ ] **Step 2:** Run `uv run pytest tests/zof/test_copilot_client.py -v`. Expected: FAIL (module missing).
-- [ ] **Step 3:** Implement the interfaces above in `omnigent/zof/copilot_client.py`. Use `httpx.AsyncClient` (already a dependency; confirm in `pyproject.toml`) with `timeout=TURN_TIMEOUT_S`. Set `x-zof-correlation-id` to `uuid4().hex`.
+- [ ] **Step 3:** Implement the interfaces above in `omnigent/zof/copilot_client.py`. Use `httpx.AsyncClient` (already a dependency: `httpx>=0.27,<1`) with `timeout=TURN_TIMEOUT_S`. Set `x-zof-correlation-id` to `uuid4().hex`.
 - [ ] **Step 4:** Run `uv run pytest tests/zof/test_copilot_client.py -v`. Expected: PASS.
 - [ ] **Step 5: Commit**
 
@@ -206,7 +206,7 @@ branding:
   logo: { main: logo.png, favicon: favicon.png }
   powered_by: true
 default_agent_name: zof
-restrict_to_agent_names: [zof, claude-native-ui, <CODEX_NATIVE_CODING_AGENT.agent_name>]
+restrict_to_agent_names: [zof, claude-native-ui, codex-native-ui]
 ```
 
 - [ ] **Step 1:** Update `themePalette.test.ts` so it expects `#171717` (light) and `#fafafa` (dark). Run `pnpm --filter web exec vitest run src/lib/themePalette.test.ts`. Expected: FAIL.
