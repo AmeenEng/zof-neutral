@@ -219,6 +219,28 @@ export type ConversationItem =
   | TerminalCommandItem
   | (BaseItem & Record<string, unknown>);
 
+/** A marker points to a room-scoped check. Its claimed ledger and verdict are never display data. */
+export function zofCheckMarker(
+  item: Record<string, unknown>,
+): { sourceItemId: string; resultItemId?: string } | null {
+  if (
+    item.type !== "resource_event" ||
+    item.event_type !== "zof.verification" ||
+    item.resource_type !== "zof_check" ||
+    typeof item.resource_id !== "string" ||
+    !item.resource_id
+  )
+    return null;
+  const resource = item.resource;
+  const status =
+    resource && typeof resource === "object" && "status" in resource ? resource.status : undefined;
+  const terminal = status === "passed" || status === "failed" || status === "inconclusive";
+  return {
+    sourceItemId: item.resource_id,
+    ...(terminal && typeof item.id === "string" && item.id ? { resultItemId: item.id } : {}),
+  };
+}
+
 export function isMessageItem(item: ConversationItem): item is MessageItem {
   return item.type === "message";
 }

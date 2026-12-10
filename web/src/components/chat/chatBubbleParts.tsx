@@ -109,6 +109,7 @@ import { ApiError, continueFailedTurn, retrySession } from "@/lib/sessionsApi";
 import { useChatStore, withoutFailedInputs, type PendingUserMessage } from "@/store/chatStore";
 import { conversationRegistry } from "@/store/conversationRegistry";
 import { supersedePlanStop } from "@/store/planStops";
+import { ZofCheckAction, ZofResultMessage } from "./ZofCheckAction";
 import { useConversationEntryState } from "@/hooks/useConversationEntryState";
 import {
   ConversationScopeContext,
@@ -643,6 +644,7 @@ export function bubbleKey(bubble: Bubble): string {
   if (bubble.kind === "user") return `user:${bubble.stableKey ?? bubble.itemId}`;
   if (bubble.kind === "compaction_loading") return `compaction_loading:${bubble.itemId}`;
   if (bubble.kind === "compaction") return `compaction:${bubble.itemId}`;
+  if (bubble.kind === "zof_receipt") return `zof_receipt:${bubble.itemId}`;
   if (bubble.kind === "routing_decision") return `routing_decision:${bubble.itemId}`;
   if (bubble.kind === "subagent_activity") return `subagent_activity:${bubble.itemId}`;
   return `assistant:${bubble.stableId}`;
@@ -996,6 +998,7 @@ export const BubbleView = memo(
     recoveryDisabled?: boolean;
   }) {
     if (bubble.kind === "user") return <UserBubble bubble={bubble} />;
+    if (bubble.kind === "zof_receipt") return <ZofResultMessage check={bubble.receipt} />;
     if (bubble.kind === "compaction_loading") {
       return <CompactionLoadingIndicator createdAtS={bubble.createdAtS} />;
     }
@@ -1186,7 +1189,7 @@ function useMessageActionVisibility(persistentOnMobile = false, persistentOnDesk
       ? (event: ReactMouseEvent<HTMLDivElement>) => {
           if (
             event.target instanceof Element &&
-            event.target.closest("a, button, input, textarea, select, [role=button]")
+            event.target.closest("a, button, summary, input, textarea, select, [role=button]")
           )
             return;
           toggleVisibility();
@@ -1327,6 +1330,7 @@ function UserBubble({
       data-role="user"
       data-user-message-id={bubble.itemId}
       data-message-id={bubble.itemId}
+      data-reply-source=""
       className={cn("max-w-[640px]", bubble.pending && "animate-user-message-enter")}
       onClick={toggleActions}
     >
@@ -1582,6 +1586,9 @@ function UserBubble({
               </span>
             )}
             <MessageActions className="shrink-0">
+              {!bubble.pending && !bubble.undelivered && !isShellCommand && (
+                <ZofCheckAction itemId={bubble.itemId} text={text} />
+              )}
               {text && (
                 <MessageAction
                   tooltip="Copy"

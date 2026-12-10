@@ -1052,6 +1052,7 @@ export interface UiOpenFileEvent {
 // ── Union type for all events ────────────────────────────
 
 export type StreamEvent =
+  | { type: "zof_check_updated"; sourceItemId: string; resultItemId?: string }
   | ResponseCreated
   | ResponseQueued
   | ResponseInProgress

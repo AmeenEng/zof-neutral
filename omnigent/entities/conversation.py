@@ -732,6 +732,9 @@ class NativeToolData(BaseModel):
     item: dict[str, Any]
 
 
+ZOF_VERIFICATION_EVENT = "zof.verification"
+
+
 class ResourceEventData(BaseModel):
     """Data payload for a persisted resource lifecycle event.
 
@@ -967,22 +970,32 @@ NON_CONTENT_ITEM_TYPES: frozenset[str] = frozenset(
 )
 
 
-def parse_item_data(item_type: str, raw: dict[str, Any]) -> ItemData:
+def parse_item_data(
+    item_type: str, raw: dict[str, Any], *, from_storage: bool = False
+) -> ItemData:
     """
     Parse a raw dict into the appropriate ItemData model.
 
-    Used by store implementations when deserializing from DB.
-
     :param item_type: The item type string, e.g. ``"message"``,
         ``"function_call"``.
-    :param raw: The raw dict from the DB ``data`` column.
+    :param raw: The type-specific item fields.
+    :param from_storage: Preserve server-owned events when decoding stored rows.
     :returns: A validated ItemData instance.
     :raises ValueError: If ``item_type`` is unknown.
     """
     cls = ITEM_TYPE_TO_DATA_CLS.get(item_type)
     if cls is None:
         raise ValueError(f"unknown item type: {item_type!r}")
-    return cls(**raw)  # type: ignore[return-value]
+    data = cls(**raw)
+    if (
+        not from_storage
+        and isinstance(data, ResourceEventData)
+        and data.event_type == ZOF_VERIFICATION_EVENT
+    ):
+        # A replay or import can preserve a reference, but only the verifier
+        # publishes a result for the destination session.
+        return data.model_copy(update={"event_type": "zof.verification.reference"})
+    return data  # type: ignore[return-value]
 
 
 def _validate_type_matches_data(item_type: str, data: ItemData) -> None:

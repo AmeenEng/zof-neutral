@@ -176,6 +176,25 @@ async def test_start_pins_harness_revision_and_passes_idempotency_key():
 
 
 @pytest.mark.asyncio
+async def test_verifier_credentials_stay_out_of_http_tracing():
+    tracing = pytest.importorskip("opentelemetry.instrumentation.utils")
+    observed = []
+
+    def handle(request):
+        observed.append((request.method, tracing.is_http_instrumentation_enabled()))
+        if request.method == "POST":
+            return httpx.Response(202, json={"run_id": RUN})
+        return httpx.Response(200, json=run_view("running"))
+
+    api = client(handle)
+    before = tracing.is_http_instrumentation_enabled()
+    run_id = await api.start(REPO, SHA, idempotency_key="post-1")
+    await api.status(REPO, SHA, run_id)
+    assert observed == [("POST", False), ("GET", False)]
+    assert tracing.is_http_instrumentation_enabled() == before
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("charges", [1, 2])
 async def test_reads_bound_sealed_case(charges):
     items, bundle = records(charges)

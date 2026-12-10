@@ -241,6 +241,7 @@ vi.mock("@/hooks/useChildSessions", async (importOriginal) => ({
 // (no host bound) in the isolated composer scenarios.
 const { composerSessionSnapshot } = vi.hoisted(() => ({
   composerSessionSnapshot: {
+    zofVerificationRepository: null as string | null,
     hostId: null as string | null,
     workspace: null as string | null,
     labels: {} as Record<string, string>,
@@ -7402,6 +7403,32 @@ describe("Composer reply quotes", () => {
     vi.restoreAllMocks();
   });
 
+  it("routes @Zof to the selected post after a bare invocation, without sending to the coding agent", async () => {
+    composerSessionSnapshot.zofVerificationRepository = "demo/payments";
+    onTestFinished(() => {
+      composerSessionSnapshot.zofVerificationRepository = null;
+    });
+    const props = composerProps();
+    const ref = createRef<ComponentRef<typeof Composer>>();
+    render(<Composer {...props} ref={ref} />);
+    const request = vi
+      .spyOn(identity, "authenticatedFetch")
+      .mockResolvedValue(Response.json({ status: "running", source_item_id: "stored-item" }));
+    fireEvent.change(textarea(), { target: { value: "@Zof, check this" } });
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    expect(screen.getByText(/Select a posted change/)).toBeTruthy();
+    expect(request.mock.calls.some(([path]) => String(path).includes("/zof-check"))).toBe(false);
+    act(() => ref.current?.appendReplyQuote("See my change", "stored-item"));
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        "/v1/sessions/conv_test/items/stored-item/zof-check",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    expect(props.onSend).not.toHaveBeenCalled();
+  });
+
   it("appends reply quotes after the existing draft and sends them interleaved", () => {
     const props = composerProps();
     const ref = createRef<ComponentRef<typeof Composer>>();
@@ -11772,6 +11799,29 @@ describe("Composer reply quotes in the CodeMirror editor", () => {
     ]);
     expect(editor().selectionStart).toBe(editor().value.length);
     expect(screen.getByLabelText("Message the agent")).toHaveFocus();
+  });
+
+  it("routes @Zof from a CodeMirror quote to the actual stored post", async () => {
+    composerSessionSnapshot.zofVerificationRepository = "demo/payments";
+    onTestFinished(() => {
+      composerSessionSnapshot.zofVerificationRepository = null;
+    });
+    const props = composerProps();
+    const { ref } = await renderEditor(props);
+    const request = vi
+      .spyOn(identity, "authenticatedFetch")
+      .mockResolvedValue(Response.json({ status: "running", source_item_id: "stored-cm-item" }));
+    onTestFinished(() => request.mockRestore());
+    act(() => ref.current?.appendReplyQuote("A labeled commit", "stored-cm-item"));
+    type("@Zof, check this");
+    fireEvent.keyDown(screen.getByLabelText("Message the agent"), { key: "Enter" });
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        "/v1/sessions/conv_cm_quotes/items/stored-cm-item/zof-check",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    expect(props.onSend).not.toHaveBeenCalled();
   });
 
   it("sends a reply exactly as the textarea engine does", async () => {

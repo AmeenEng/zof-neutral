@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
 from unittest.mock import AsyncMock
 from uuid import UUID
 
@@ -13,10 +14,18 @@ from fastapi import FastAPI
 from omnigent.db.db_models import current_workspace_id, workspace_scope
 from omnigent.db.utils import generate_agent_id
 from omnigent.entities import ConversationItem, MessageData, NewConversationItem
+from omnigent.entities.conversation import ZOF_VERIFICATION_EVENT, ResourceEventData
 from omnigent.errors import OmnigentError
+from omnigent.runtime import session_stream
 from omnigent.server.auth import LEVEL_OWNER, LEVEL_READ
+from omnigent.server.routes._sessions.helpers import (
+    _build_new_item,
+    _parse_external_conversation_item,
+)
+from omnigent.server.routes.imports import ImportItemInput
 from omnigent.server.routes.sessions import routes_zof_check
 from omnigent.server.routes.sessions.routes_zof_check import _revision
+from omnigent.server.schemas import SessionEventInput
 from omnigent.server.zof_verification import (
     LedgerEntry,
     VerificationReceipt,
@@ -61,6 +70,51 @@ def test_ambiguous_or_unpinned_post(text: str) -> None:
     )
     with pytest.raises(OmnigentError, match="one full commit link"):
         _revision(item, _REPO)
+
+
+def test_transcript_ingress_preserves_verification_events_as_references() -> None:
+    marker = {
+        "event_type": ZOF_VERIFICATION_EVENT,
+        "resource_type": "zof_check",
+        "resource_id": "original",
+        "resource": {"status": "running"},
+    }
+    copies = (
+        _build_new_item(SessionEventInput(type="resource_event", data=marker), "turn"),
+        _parse_external_conversation_item(
+            SessionEventInput(
+                type="external_conversation_item",
+                data={"item_type": "resource_event", "item_data": marker},
+            )
+        ),
+        ImportItemInput(type="resource_event", response_id="turn", data=marker).to_item(),
+    )
+    for copy in copies:
+        assert isinstance(copy.data, ResourceEventData)
+        assert copy.data.event_type == "zof.verification.reference"
+        assert copy.data.resource_id == "original" and copy.data.resource == marker["resource"]
+
+
+def test_historical_terminal_marker_identifies_its_original_companion() -> None:
+    key = "a" * 32
+    result_id = routes_zof_check._item_key(key, "result")
+    posted = routes_zof_check.PostedCheck(
+        source_item_id="source", repo=_REPO, commit=_COMMIT, run_id=_RUN, status="passed"
+    )
+    old_marker = routes_zof_check._marker(result_id, posted)
+    item = ConversationItem(
+        id=result_id,
+        type=old_marker.type,
+        response_id=old_marker.response_id,
+        status="completed",
+        data=old_marker.data,
+        created_at=1,
+    )
+    receipt = routes_zof_check._read_marker(item, key, "source", _REPO, _COMMIT)
+    assert receipt.result_item_id == result_id
+    assert receipt.legacy_answer_item_id == routes_zof_check._item_key(key, "answer")
+    with pytest.raises(OmnigentError, match="saved record"):
+        routes_zof_check._read_marker(item, "b" * 32, "source", _REPO, _COMMIT)
 
 
 async def test_authorized_check_is_recoverable_from_the_original_session(
@@ -127,6 +181,7 @@ async def test_authorized_check_is_recoverable_from_the_original_session(
     starts = await asyncio.gather(*(auth_client.post(url, headers=editor) for _ in range(2)))
     assert all(r.status_code == 200 and r.json()["status"] == "running" for r in starts)
     started = starts[0]
+    assert started.json()["result_item_id"] is None
     sent = starter.await_count
     assert sent >= 2
     assert len({call.kwargs["idempotency_key"] for call in starter.await_args_list}) == 1
@@ -154,7 +209,12 @@ async def test_authorized_check_is_recoverable_from_the_original_session(
     # Shut down the original route collectors. A fresh application reading the same
     # database recovers the run using GET, without issuing a second start.
     await auth_app.router._shutdown()
-    fresh_app = await client.get(url)
+    async with aclosing(
+        session_stream.subscribe(session.id, ready_event={"type": "ready"})
+    ) as live:
+        await anext(live)
+        fresh_app = await client.get(url)
+        event = await asyncio.wait_for(anext(live), timeout=2)
     assert fresh_app.status_code == 200 and fresh_app.json()["status"] == "failed"
     assert starter.await_count == sent
     responses = await asyncio.gather(*(auth_client.get(url, headers=viewer) for _ in range(2)))
@@ -172,15 +232,18 @@ async def test_authorized_check_is_recoverable_from_the_original_session(
     history = (await auth_client.get(f"/v1/sessions/{session.id}/items", headers=viewer)).json()[
         "data"
     ]
-    replies = [m for m in history if m.get("model") == "Zof"]
-    assert len(replies) == 1
-    text = replies[0]["content"][0]["text"]
-    assert "Zof · Failed" in text and "Duplicate charges: 1" in text and "d" * 64 in text
-    assert "payment retry after a lost response" in text
-    assert f"[View verification receipt](#zof-receipt-{posted.id})" in text and url not in text
-    assert "Order `order-1`" in text and "Total charged: USD 2.14" in text
-    assert "`charge-1` · USD 1.07" in text and "`charge-2` · USD 1.07" in text
-    assert "/private/bundle" not in text
+    assert [item["type"] for item in history] == ["message", "resource_event", "resource_event"]
+    pending, terminal = history[1:]
+    assert pending["resource"]["status"] == "running"
+    assert terminal["id"] == receipt["result_item_id"] == terminal["response_id"]
+    assert event["type"] == "response.output_item.done" and event["item"] == terminal
+    assert terminal["event_type"] == ZOF_VERIFICATION_EVENT
+    assert terminal["resource_type"] == "zof_check" and terminal["resource_id"] == posted.id
+    assert receipt["legacy_answer_item_id"] is None
+    assert terminal["resource"] == {
+        key: value for key, value in receipt.items() if value is not None
+    }
+    assert "/private/bundle" not in str(terminal)
     assert store.list_items(other.id).data == []
 
 
@@ -239,14 +302,17 @@ async def test_posts_after_viewers_leave_in_original_workspace(
 
     def persisted_answer() -> bool:
         with workspace_scope(room_workspace):
-            replies = [
-                item.data
-                for item in store.list_items(room.id).data
-                if isinstance(item.data, MessageData) and item.data.agent == "Zof"
+            items = store.list_items(room.id).data
+            terminal = [
+                item.data.resource
+                for item in items
+                if isinstance(item.data, ResourceEventData)
+                and item.data.resource
+                and item.data.resource.get("status") == "passed"
             ]
-            return (
-                len(replies) == 1 and "Total charged: USD 49.00" in replies[0].content[0]["text"]
-            )
+            return len(terminal) == 1 and terminal[0]["ledger_entries"] == [
+                {"charge_id": "charge-1", "amount_cents": 4900, "currency": "USD"}
+            ]
 
     # Inspect persistence directly: nobody polls the API or reconnects to a stream.
     await poll_until_async(persisted_answer, timeout_s=4)

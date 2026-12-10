@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { CornerUpLeftIcon, MessageSquarePlusIcon, MessagesSquareIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getEmbedRoot } from "@/lib/host";
+import { selectedZofItem } from "./ZofCheckAction";
 
 export function SelectionPopup({
   containerRef,
@@ -10,13 +11,14 @@ export function SelectionPopup({
   onAskInSideChat,
 }: {
   containerRef: React.RefObject<HTMLElement | null>;
-  onReply: (text: string) => void;
+  onReply: (text: string, sourceItemId?: string) => void;
   // Present only when the session's harness supports side chat; renders the
   // "Ask in side chat" action beside Reply.
   onAskInSideChat?: (text: string) => void;
 }) {
   const [popupPos, setPopupPos] = useState<{ x: number; y: number } | null>(null);
   const selectedTextRef = useRef<string>("");
+  const sourceItemRef = useRef<string | undefined>(undefined);
 
   const updatePopup = useCallback(() => {
     const sel = window.getSelection();
@@ -48,6 +50,7 @@ export function SelectionPopup({
     }
 
     const range = sel.getRangeAt(0);
+    sourceItemRef.current = selectedZofItem(range);
     const rect = range.getBoundingClientRect();
     // Position the button just above the selection, horizontally centered.
     setPopupPos({
@@ -79,7 +82,11 @@ export function SelectionPopup({
   return (
     <SelectionPopupActions
       position={popupPos}
-      onReply={() => act(onReply)}
+      onReply={() =>
+        act((text) =>
+          sourceItemRef.current ? onReply(text, sourceItemRef.current) : onReply(text),
+        )
+      }
       onAskInSideChat={onAskInSideChat ? () => act(onAskInSideChat) : undefined}
     />
   );

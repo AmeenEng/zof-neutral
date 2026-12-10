@@ -62,6 +62,56 @@ describe("chatStore — pumpStreamEvents frame batching", () => {
   const setState = useChatStore.setState as unknown as Parameters<typeof pumpStreamEvents>[3];
   const getState = useChatStore.getState as unknown as Parameters<typeof pumpStreamEvents>[4];
 
+  it("keeps a native agent preview when the Zof receipt arrives or replays", async () => {
+    const previous = useChatStore.getState();
+    try {
+      const ctx = {
+        agent: "codex",
+        depth: 0,
+        turn: 1,
+        timestamp: 1,
+        responseId: "coding",
+        itemId: "live:coding",
+      };
+      useChatStore.setState({
+        conversationId: "check-room",
+        isNativeTerminalSession: true,
+        blocks: [{ type: "text_done", ctx, fullText: "Working", hasCodeBlocks: false }],
+      });
+      const sink = pushableStream();
+      const pump = pumpStreamEvents(
+        "check-room",
+        sink.stream,
+        new AbortController(),
+        setState,
+        getState,
+        manualScheduler().scheduler,
+      );
+      const answer = sse("response.output_item.done", {
+        item: {
+          type: "resource_event",
+          event_type: "zof.verification",
+          resource_type: "zof_check",
+          resource_id: "post",
+          id: "receipt",
+          response_id: "receipt",
+          resource: { status: "passed" },
+        },
+      });
+      sink.push(answer);
+      sink.push(answer);
+      sink.push("data: [DONE]\n\n");
+      sink.close();
+      await pump;
+      expect(getState().blocks.map((block) => block.ctx.itemId)).toEqual([
+        "live:coding",
+        "receipt",
+      ]);
+    } finally {
+      useChatStore.setState(previous, true);
+    }
+  });
+
   it.each([
     { section: "still open", speakFirst: false, closeWithText: false, onScreen: false },
     { section: "closed by text", speakFirst: false, closeWithText: true, onScreen: false },

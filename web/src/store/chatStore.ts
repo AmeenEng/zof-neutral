@@ -116,6 +116,7 @@ import { randomUUID } from "@/lib/randomUUID";
 import { provesNotDelivered } from "@/lib/sendRefusal";
 import { awaitReconnectDelay } from "@/lib/reconnectBackoff";
 import { describeSendFailure } from "@/lib/sendFailure";
+import { zofCheckKey } from "@/lib/zofVerification";
 import { isRetryableRequestError, queryRetryDelay } from "@/lib/queryRetry";
 import { conversationRegistry, type ConversationEntry } from "./conversationRegistry";
 import {
@@ -9734,6 +9735,14 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
   };
 
   switch (event.type) {
+    case "zof_check_updated":
+      if (sourceConversationId && queryClient) {
+        void queryClient.invalidateQueries({
+          queryKey: zofCheckKey(sourceConversationId, event.sourceItemId),
+          exact: true,
+        });
+      }
+      return;
     case "response_completed":
     case "response_failed":
       // Prefer contextTokens (last sub-call total) for the context ring — on

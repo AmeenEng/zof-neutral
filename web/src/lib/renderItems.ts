@@ -1,3 +1,4 @@
+import type { ZofCheck } from "./zofVerification";
 import type { ApprovalSendFailure } from "./approvalSendFailure";
 import type { NativePermissionDelivery } from "./nativePermissionDelivery";
 // Block walker — converts a flat `AnyBlock[]` into a list of bubble
@@ -269,6 +270,7 @@ export type Bubble =
     }
   | { kind: "compaction_loading"; itemId: string; createdAtS?: number }
   | { kind: "compaction"; itemId: string }
+  | { kind: "zof_receipt"; itemId: string; receipt: ZofCheck }
   | { kind: "subagent_activity"; itemId: string; data: Record<string, unknown> }
   | {
       kind: "routing_decision";
@@ -383,6 +385,41 @@ function newestAssistantTurnId(blocks: AnyBlock[]): string | null {
   return null;
 }
 
+/** Keep an independent receipt beside a turn without splitting its streamed deltas from its final text. */
+function insertZofReceipts(bubbles: Bubble[], blocks: AnyBlock[]): Bubble[] {
+  const byItem = new Map<string, number>();
+  const byResponse = new Map<string, number>();
+  bubbles.forEach((bubble, i) => {
+    if (bubble.kind === "assistant") {
+      byResponse.set(bubble.responseId, i);
+      for (const id of bubble.itemIds ?? []) byItem.set(id, i);
+    } else {
+      byItem.set(bubble.itemId, i);
+    }
+  });
+  const after = new Map<number, Bubble[]>();
+  let anchor = -1;
+  for (const block of blocks) {
+    if (block.type === "zof_receipt") {
+      if (block.ctx.itemId && block.receipt) {
+        const siblings = after.get(anchor) ?? [];
+        siblings.push({ kind: "zof_receipt", itemId: block.ctx.itemId, receipt: block.receipt });
+        after.set(anchor, siblings);
+      }
+    } else {
+      const index =
+        (block.ctx.itemId ? byItem.get(block.ctx.itemId) : undefined) ??
+        byResponse.get(block.ctx.responseId);
+      if (index !== undefined) anchor = Math.max(anchor, index);
+    }
+  }
+  if (!after.size) return bubbles;
+  return [
+    ...(after.get(-1) ?? []),
+    ...bubbles.flatMap((bubble, i) => [bubble, ...(after.get(i) ?? [])]),
+  ];
+}
+
 /**
  * Walk a flat block list and produce the bubble cluster list.
  *
@@ -416,6 +453,17 @@ export function buildBubbles(
   interruptedResponseIds: readonly string[] = EMPTY_INTERRUPTED_RESPONSE_IDS,
   sessionRunning = false,
 ): Bubble[] {
+  if (blocks.some((block) => block.type === "zof_receipt")) {
+    const agentBlocks = blocks.filter((block) => block.type !== "zof_receipt");
+    const ordinary = buildBubbles(
+      agentBlocks,
+      activeResponse,
+      cache,
+      interruptedResponseIds,
+      sessionRunning,
+    );
+    return insertZofReceipts(ordinary, blocks);
+  }
   const interruptedResponses = new Set(interruptedResponseIds);
   // The newest turn spins its trailing tools only while the session runs; an
   // already-streaming `activeResponse` covers the in-process harnesses without
@@ -2098,6 +2146,8 @@ export function bubblesEqual(a: Bubble, b: Bubble): boolean {
   ) {
     return a.itemId === b.itemId;
   }
+  if (a.kind === "zof_receipt" && b.kind === "zof_receipt")
+    return a.itemId === b.itemId && a.receipt === b.receipt;
   if (a.kind === "routing_decision" && b.kind === "routing_decision") {
     // Verdict fields are immutable per item, so the id alone identifies it.
     return a.itemId === b.itemId;

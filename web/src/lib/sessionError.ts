@@ -81,6 +81,7 @@ export function latestActivityErrorWindow(
       case "elicitation":
         return { state: resolvedFailure(), boundaryResolved: true };
       case "retry":
+      case "zof_receipt":
       case "compaction_loading":
       case "compaction":
         break;

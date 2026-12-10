@@ -1,6 +1,8 @@
 import { nanoid } from "nanoid";
 
 export interface ReplyQuote {
+  /** Persisted transcript item selected with Reply, when it offers a Zof check. */
+  sourceItemId?: string;
   id: string;
   before: string;
   text: string;
@@ -49,7 +51,11 @@ export function snapshotReplyDraft(draft: ReplyDraft): StoredReplyDraft | undefi
   if (draft.quotes.length === 0) return undefined;
   return {
     version: 1,
-    quotes: draft.quotes.map(({ before, text }) => ({ before, text })),
+    quotes: draft.quotes.map(({ before, text, sourceItemId }) => ({
+      before,
+      text,
+      ...(sourceItemId ? { sourceItemId } : {}),
+    })),
     text: draft.text,
   };
 }
@@ -76,7 +82,11 @@ export function readComposerDraft(value: unknown): ComposerDraft | undefined {
   for (const quote of saved.quotes) {
     if (!isRecord(quote) || typeof quote.before !== "string" || typeof quote.text !== "string")
       return plain;
-    quotes.push({ before: quote.before, text: quote.text });
+    quotes.push({
+      before: quote.before,
+      text: quote.text,
+      ...(typeof quote.sourceItemId === "string" ? { sourceItemId: quote.sourceItemId } : {}),
+    });
   }
   const replyDraft: StoredReplyDraft = { version: 1, quotes, text: saved.text };
   return serializeReplyDraft(replyDraft) === value.text ? { ...plain, replyDraft } : plain;
@@ -92,11 +102,17 @@ export function restoreReplyDraft(text: string, replyDraft?: StoredReplyDraft): 
 export function appendReplyQuote(
   draft: { quotes?: ReplyQuote[]; text: string },
   text: string,
+  sourceItemId?: string,
 ): ReplyDraft {
   return {
     quotes: [
       ...(draft.quotes ?? []),
-      { id: nanoid(), before: draft.text, text: text.replace(/\r\n?/g, "\n") },
+      {
+        id: nanoid(),
+        before: draft.text,
+        text: text.replace(/\r\n?/g, "\n"),
+        ...(sourceItemId ? { sourceItemId } : {}),
+      },
     ],
     text: "",
   };

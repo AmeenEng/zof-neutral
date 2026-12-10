@@ -6874,6 +6874,17 @@
             "title": "Ledger Entries",
             "type": "array"
           },
+          "legacy_answer_item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Legacy Answer Item Id"
+          },
           "order_id": {
             "anyOf": [
               {
@@ -6899,6 +6910,17 @@
           "repo": {
             "title": "Repo",
             "type": "string"
+          },
+          "result_item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Item Id"
           },
           "run_id": {
             "title": "Run Id",

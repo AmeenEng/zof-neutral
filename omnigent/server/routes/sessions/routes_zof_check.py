@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import json
 import re
-from collections import Counter
 from collections.abc import Coroutine
 from typing import Any, Literal, TypeVar
 
@@ -16,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from omnigent.db.db_models import current_workspace_id
 from omnigent.entities import ConversationItem, MessageData, NewConversationItem, ResourceEventData
+from omnigent.entities.conversation import ZOF_VERIFICATION_EVENT
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.runtime import session_stream
 from omnigent.server import zof_verification
@@ -50,6 +50,8 @@ class PostedCheck(BaseModel):
     commit: str
     run_id: str
     status: Literal["running", "passed", "failed", "inconclusive"]
+    result_item_id: str | None = None
+    legacy_answer_item_id: str | None = None
     verification_run_id: str | None = None
     bundle_sha256: str | None = None
     ledger_charges: int | None = None
@@ -88,29 +90,45 @@ def _marker(key: str, check: PostedCheck) -> NewConversationItem:
         response_id=key,
         type="resource_event",
         data=ResourceEventData(
-            event_type="zof.verification",
+            event_type=ZOF_VERIFICATION_EVENT,
             resource_type="zof_check",
             resource_id=check.source_item_id,
-            resource=check.model_dump(exclude_none=True),
+            resource=check.model_dump(mode="json", exclude_none=True),
         ),
     )
 
 
-def _read_marker(item: ConversationItem, source: str, repo: str, commit: str) -> PostedCheck:
+def _read_marker(
+    item: ConversationItem, key: str, source: str, repo: str, commit: str
+) -> PostedCheck:
     data = item.data
     if (
         isinstance(data, ResourceEventData)
-        and data.event_type == "zof.verification"
+        and data.event_type == ZOF_VERIFICATION_EVENT
         and data.resource_type == "zof_check"
         and data.resource_id == source
+        and item.response_id == item.id
     ):
         try:
             check = PostedCheck.model_validate(data.resource)
         except ValidationError:
             pass
         else:
-            if (check.source_item_id, check.repo, check.commit) == (source, repo, commit):
-                return check
+            terminal = check.status != "running"
+            expected_id = _item_key(key, "result") if terminal else key
+            if item.id == expected_id and (check.source_item_id, check.repo, check.commit) == (
+                source,
+                repo,
+                commit,
+            ):
+                # Older terminal rows were appended atomically with a text reply.
+                legacy = terminal and "result_item_id" not in check.model_fields_set
+                return check.model_copy(
+                    update={
+                        "result_item_id": item.id if terminal else None,
+                        "legacy_answer_item_id": _item_key(key, "answer") if legacy else None,
+                    }
+                )
     raise OmnigentError(
         "This check's saved record does not match the posted change.", code=ErrorCode.CONFLICT
     )
@@ -120,45 +138,6 @@ def _publish(session_id: str, item: ConversationItem) -> None:
     if not item.deduplicated:
         event = OutputItemDoneEvent(type="response.output_item.done", item=item.to_api_dict())
         session_stream.publish(session_id, event.model_dump())
-
-
-def _answer(check: PostedCheck) -> str:
-    lines = [
-        f"Zof · {check.status.capitalize()} — payment retry after a lost response",
-        f"`{check.repo}` at `{check.commit}`",
-        f"Run `{check.run_id}`",
-    ]
-    if check.reason:
-        lines.append(check.reason)
-    if check.verification_run_id:
-        lines.append(f"Verification `{check.verification_run_id}`")
-    if check.bundle_sha256:
-        lines.append(f"Evidence SHA-256 `{check.bundle_sha256}`")
-    if check.order_id:
-        lines.append(f"Order `{check.order_id}`")
-    if check.ledger_charges is not None:
-        lines.append(
-            f"Ledger charges: {check.ledger_charges}. Duplicate charges: {check.duplicate_charges}."
-        )
-    if check.ledger_entries:
-        totals: Counter[str] = Counter()
-        for entry in check.ledger_entries:
-            totals[entry.currency] += entry.amount_cents
-        lines.append(
-            "Total charged: "
-            + ", ".join(
-                f"{currency} {cents // 100}.{cents % 100:02d}"
-                for currency, cents in sorted(totals.items())
-            )
-        )
-        lines.append(
-            "\n".join(
-                f"- Charge `{entry.charge_id}` · {entry.currency} {entry.amount_cents // 100}.{entry.amount_cents % 100:02d}"
-                for entry in check.ledger_entries
-            )
-        )
-    lines.append(f"[View verification receipt](#zof-receipt-{check.source_item_id})")
-    return "\n\n".join(lines)
 
 
 def register_zof_check_routes(
@@ -197,7 +176,7 @@ def register_zof_check_routes(
         done_key = _item_key(key, "result")
         done = await asyncio.to_thread(store.get_item, session_id, done_key)
         if done is not None:
-            return _read_marker(done, running.source_item_id, running.repo, running.commit)
+            return _read_marker(done, key, running.source_item_id, running.repo, running.commit)
         client = zof_verification.ZofVerificationClient.from_env()
         receipt = await client.status(running.repo, running.commit, running.run_id)
         if receipt.status == "running":
@@ -208,6 +187,7 @@ def register_zof_check_routes(
             commit=running.commit,
             run_id=running.run_id,
             status=receipt.status,
+            result_item_id=done_key,
             verification_run_id=receipt.verification_run_id,
             bundle_sha256=receipt.bundle_sha256,
             ledger_charges=receipt.ledger_charges,
@@ -216,22 +196,10 @@ def register_zof_check_routes(
             ledger_entries=receipt.ledger_entries,
             reason=receipt.reason,
         )
-        message = NewConversationItem(
-            type="message",
-            stable_id=_item_key(key, "answer"),
-            response_id=done_key,
-            data=MessageData(
-                role="assistant",
-                agent="Zof",
-                content=[{"type": "output_text", "text": _answer(check)}],
-            ),
-        )
-        marker, answer = await asyncio.to_thread(
-            store.append, session_id, [_marker(done_key, check), message]
-        )
+        (marker,) = await asyncio.to_thread(store.append, session_id, [_marker(done_key, check)])
+        saved = _read_marker(marker, key, running.source_item_id, running.repo, running.commit)
         _publish(session_id, marker)
-        _publish(session_id, answer)
-        return _read_marker(marker, running.source_item_id, running.repo, running.commit)
+        return saved
 
     async def collect(session_id: str, key: str, running: PostedCheck) -> None:
         failures = 0
@@ -267,7 +235,7 @@ def register_zof_check_routes(
             source_item_id=item_id, repo=repo, commit=commit, run_id=run_id, status="running"
         )
         (pending,) = await asyncio.to_thread(store.append, session_id, [_marker(key, initial)])
-        running = _read_marker(pending, item_id, repo, commit)
+        running = _read_marker(pending, key, item_id, repo, commit)
         _publish(session_id, pending)
         if key not in collecting:
             track(collecting, key, collect(session_id, key, running))
@@ -303,7 +271,7 @@ def register_zof_check_routes(
         if done is not None:
             if (collector := collecting.get(key)) is not None:
                 collector.cancel()
-            return _read_marker(done, item_id, repo, commit)
+            return _read_marker(done, key, item_id, repo, commit)
         pending = await asyncio.to_thread(store.get_item, session_id, key)
         if pending is None and not start:
             raise OmnigentError("This change has not been checked.", code=ErrorCode.NOT_FOUND)
@@ -320,7 +288,7 @@ def register_zof_check_routes(
                     )
                 running = await asyncio.shield(opening)
             else:
-                running = _read_marker(pending, item_id, repo, commit)
+                running = _read_marker(pending, key, item_id, repo, commit)
                 if (
                     key not in collecting
                     and len(starting.keys() | collecting.keys()) < _MAX_COLLECTORS

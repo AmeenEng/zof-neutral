@@ -77,11 +77,11 @@ export function useReplyDraft(initialSingleDocument = false) {
     setState((current) => (typeof current === "string" ? weaveReplyDraft(restored) : restored));
     focusText(null);
   }, []);
-  const appendQuote = useCallback((text: string) => {
+  const appendQuote = useCallback((text: string, sourceItemId?: string) => {
     setState((current) =>
       typeof current === "string"
-        ? appendQuoteToDocument(current, text)
-        : appendReplyQuote(current, text),
+        ? appendQuoteToDocument(current, text, sourceItemId)
+        : appendReplyQuote(current, text, sourceItemId),
     );
     focusText(null);
   }, []);

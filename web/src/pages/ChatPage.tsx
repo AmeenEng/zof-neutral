@@ -32,6 +32,9 @@ import {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import { ZofCheckScope } from "@/components/chat/ZofCheckAction";
+import { startZofCheck, zofCommandTarget } from "@/lib/zofVerification";
 import { create } from "zustand";
 import { isKeyOwningOverlayOpen } from "@/lib/hotkeys";
 import { isImeCompositionKeyEvent } from "@/lib/ime";
@@ -1333,7 +1336,17 @@ export function ChatPage() {
 
   return (
     <SessionSharedContext.Provider value={isSessionShared}>
-      <SessionLayout mainAgent={mainAgent} />
+      <ZofCheckScope
+        sessionId={effectiveConvId}
+        repository={activeSession?.zofVerificationRepository}
+        canStart={
+          !permissionPending &&
+          isEditorLevel(permissionLevel) &&
+          !isComposerReadOnly(permissionLevel, readOnlyReason, sendDisabledReason)
+        }
+      >
+        <SessionLayout mainAgent={mainAgent} />
+      </ZofCheckScope>
       <ReconnectSessionDialog
         open={dialogOpen}
         onOpenChange={setDialogOpen}
@@ -1991,7 +2004,9 @@ const MainAgentSurface = memo(function MainAgentSurfaceImpl({
             <SelectionPopup
               key={`selection:${sessionUiKey}`}
               containerRef={conversationRef}
-              onReply={(text) => composerRef.current?.appendReplyQuote(text)}
+              onReply={(text, sourceItemId) =>
+                composerRef.current?.appendReplyQuote(text, sourceItemId)
+              }
               onAskInSideChat={
                 supportsSideChat(selectionSessionHarness, canStartSideChat)
                   ? (text) => composerRef.current?.startSideChat(text)
@@ -2150,7 +2165,7 @@ export function takeSpaceComposerQuote(
 
 interface ComposerHandle {
   /** Whether the quote went in; a blocked composer refuses it. */
-  appendReplyQuote: (text: string) => boolean;
+  appendReplyQuote: (text: string, sourceItemId?: string) => boolean;
   /** Whether a quote added now stays: this session's saved draft has been restored. */
   canTakeQuote: () => boolean;
   /** Load a sent message into the composer, confirming before replacing a draft. */
@@ -2852,6 +2867,7 @@ function ComposerImpl(
   // A send held while the host was offline goes out once the host is back.
   useReleaseHostHeldSends(composerSessionId);
   const { session: composerSession } = useSession(composerSessionId);
+  const queryClient = useQueryClient();
   const mcpPanelRequested = composerSessionId !== null && value.trim() === "/mcp";
   const inheritedHostId = useSyncExternalStore(subscribeSessionHostChanges, () =>
     composerSessionId === null ? null : getSessionHost(composerSessionId),
@@ -4363,10 +4379,10 @@ function ComposerImpl(
       // The saved draft must be restored first, or it would replace the quote.
       return settledConversationId === conversationId && !composerLockedByBtw;
     },
-    appendReplyQuote(text) {
+    appendReplyQuote(text, sourceItemId) {
       const blocked = disabled || isReadOnly;
       if (blocked || composerLockedByBtw || !text.trim()) return false;
-      appendQuote(text);
+      appendQuote(text, sourceItemId);
       textareaRef.current = tailTextareaRef.current;
       dirtyRef.current = true;
       replyQuoteInsertedRef.current = true;
@@ -4471,6 +4487,40 @@ function ComposerImpl(
       return;
     }
 
+    const check = zofCommandTarget(
+      draft.text,
+      draft.quotes,
+      composerSession?.zofVerificationRepository,
+      files.length > 0 || hasMentions || localReviewComments.length > 0,
+    );
+    if (check) {
+      if ("error" in check) {
+        setCommandError(check.error);
+        return;
+      }
+      if (!composerSessionId || isReadOnly || permissionPending || !isEditorLevel(permissionLevel))
+        return;
+      const sourceSession = composerSessionId;
+      setCommandError(null);
+      void startZofCheck(queryClient, sourceSession, check.itemId).then(
+        () => {
+          if (
+            useChatStore.getState().conversationId !== sourceSession ||
+            valueRef.current !== fullText
+          )
+            return;
+          dirtyRef.current = true;
+          clearComposerAfterSend(resetNativeInputSession);
+        },
+        (error: unknown) => {
+          if (useChatStore.getState().conversationId === sourceSession)
+            setCommandError(
+              error instanceof Error ? error.message : "Could not start the Zof check.",
+            );
+        },
+      );
+      return;
+    }
     const skill = onSendSlashCommand
       ? matchSlashCommandInvocation(trimmed, slashCommandNames)
       : null;

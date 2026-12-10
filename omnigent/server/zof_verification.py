@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -121,14 +123,25 @@ class ZofVerificationClient:
             raise ZofVerificationError("Select a full commit from the configured repository.")
         return commit.lower()
 
-    def _http(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            base_url=self.origin,
-            transport=self.transport,
-            follow_redirects=False,
-            headers={"Authorization": f"Bearer {self.token}"},
-            timeout=15.0,
-        )
+    @asynccontextmanager
+    async def _http(self) -> AsyncIterator[httpx.AsyncClient]:
+        # HTTP tracing can be configured to export request headers. Keep this
+        # service credential out of spans, including on error responses.
+        try:
+            from opentelemetry.instrumentation.utils import suppress_http_instrumentation
+        except ImportError:
+            tracing = nullcontext()
+        else:
+            tracing = suppress_http_instrumentation()
+        with tracing:
+            async with httpx.AsyncClient(
+                base_url=self.origin,
+                transport=self.transport,
+                follow_redirects=False,
+                headers={"Authorization": f"Bearer {self.token}"},
+                timeout=15.0,
+            ) as client:
+                yield client
 
     async def start(self, repo: str, commit: str, *, idempotency_key: str) -> str:
         commit = self._revision(repo, commit)

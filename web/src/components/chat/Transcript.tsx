@@ -1,3 +1,4 @@
+import { useZofTranscriptBlocks } from "./ZofCheckAction";
 import {
   memo,
   startTransition,
@@ -254,7 +255,7 @@ function TranscriptImpl({
   sandboxLaunching,
   spacerMeasureRef,
 }: TranscriptProps) {
-  const blocks = useChatStore((s) => s.blocks);
+  const storedBlocks = useChatStore((s) => s.blocks);
   const loadedItemIds = useChatStore((s) => s.loadedItemIds);
   const pendingUserMessages = useChatStore((s) => s.pendingUserMessages);
   const failedUploads = useChatStore((s) => s.failedUploads);
@@ -266,6 +267,7 @@ function TranscriptImpl({
   const subagentRoutingOverride = useChatStore((s) => s.subagentRoutingOverride);
   const mcpStartupActive = useChatStore((s) => s.mcpStartup !== null);
   const conversationId = useChatStore((s) => s.conversationId);
+  const blocks = useZofTranscriptBlocks(storedBlocks, conversationId);
   const loadingConversation = useChatStore((s) => s.loadingConversation);
   const tasks = useSessionTasks(conversationId ?? undefined, true);
   const tasksToolbarHost = useChatPaneTasksHost(conversationId);

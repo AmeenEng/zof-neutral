@@ -1,3 +1,4 @@
+import type { ZofCheck } from "./zofVerification";
 import type { ApprovalSendFailure } from "./approvalSendFailure";
 import type { AssistantMessagePhase, TerminalCommandSubmission } from "./conversationItems";
 import type { NativePermissionDelivery } from "./nativePermissionDelivery";
@@ -769,7 +770,16 @@ export interface ElicitationBlock {
 }
 
 /** Union of all block types. */
+export interface ZofReceiptBlock {
+  type: "zof_receipt";
+  ctx: BlockContext;
+  sourceItemId: string;
+  /** Set only from the authenticated room receipt before rendering. */
+  receipt?: ZofCheck;
+}
+
 export type AnyBlock =
+  | ZofReceiptBlock
   | ResponseStartBlock
   | UserMessageBlock
   | ToolGroup

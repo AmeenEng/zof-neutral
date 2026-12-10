@@ -720,6 +720,14 @@ function* processEvent(state: ReducerState, event: StreamEvent): Generator<AnyBl
     }
 
     // ── Message done ────────────────────────────────
+    case "zof_check_updated":
+      if (event.resultItemId)
+        yield {
+          type: "zof_receipt",
+          ctx: { ...ctx(state, event.resultItemId, event.resultItemId), agent: null, depth: 0 },
+          sourceItemId: event.sourceItemId,
+        };
+      return;
     case "message_done": {
       const isResponseSwitch = !!event.responseId && event.responseId !== state.responseId;
       const hadOpenText = state.inText;

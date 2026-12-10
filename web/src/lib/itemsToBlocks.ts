@@ -60,6 +60,7 @@ import {
   isSlashCommandItem,
   isTerminalCommandItem,
   terminalCommandSubmission,
+  zofCheckMarker,
 } from "./conversationItems";
 import { nativePolicyNameForAgentName } from "./nativeCodingAgents";
 import { routingExtrasFromWire } from "./routingDecision";
@@ -277,6 +278,9 @@ function answerEnd(
 
 function itemToBlock(item: ConversationItem, agentName?: string | null): AnyBlock | null {
   const data = item as unknown as Record<string, unknown>;
+  const check = zofCheckMarker(data);
+  if (check?.resultItemId)
+    return { type: "zof_receipt", ctx: ctxFor(item), sourceItemId: check.sourceItemId };
   // Task markers place and fold like sub-agent markers, so they share the notice kind.
   if (readSubagentActivity(data) || readTaskActivity(data)) {
     return {

@@ -16,6 +16,8 @@ import {
 import { MessagesSquareIcon, TriangleAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 import { useIsMutating, useQueryClient } from "@tanstack/react-query";
+import { useZofTranscriptBlocks, ZofCheckScope } from "./ZofCheckAction";
+import { startZofCheck, zofCommandTarget } from "@/lib/zofVerification";
 import { orderedTranscriptItemIds } from "@/lib/blocks";
 import { getCurrentAuthorId } from "@/lib/identity";
 import type {
@@ -24,7 +26,7 @@ import type {
   ComposerTextTarget,
 } from "@/components/composer/engine/composerInput";
 import { cn } from "@/lib/utils";
-import { LEVEL_OWNER } from "@/lib/permissionsApi";
+import { LEVEL_OWNER, isEditorLevel } from "@/lib/permissionsApi";
 import {
   type Bubble,
   type BubbleCache,
@@ -295,11 +297,23 @@ const NO_TAGGED_MENTIONS: TaggedMentions = { files: [], sessions: [] };
 const EMPTY_STATE_BODY = "Ask a question here without affecting the main conversation.";
 
 /** A side chat's own session: its links and `#123` act for it, and its PR links read through its host. */
-function SideChatScopes({ childId, children }: { childId: string; children: ReactNode }) {
+function SideChatScopes({
+  childId,
+  children,
+  checkRepository,
+  canStartCheck,
+}: {
+  childId: string;
+  children: ReactNode;
+  checkRepository?: string | null;
+  canStartCheck: boolean;
+}) {
   return (
     <ConversationScopeContext.Provider value={childId}>
       <ChatPullRequestReferenceScope sessionId={isTempConvId(childId) ? null : childId}>
-        {children}
+        <ZofCheckScope sessionId={childId} repository={checkRepository} canStart={canStartCheck}>
+          {children}
+        </ZofCheckScope>
       </ChatPullRequestReferenceScope>
     </ConversationScopeContext.Provider>
   );
@@ -494,7 +508,7 @@ export function SideChatPane({
     writeInheritedBoundary(childId, boundaryRef.current.ids);
   }
   const inherited = session?.sideChatParentId ? null : (boundaryRef.current.ids ?? null);
-  const visibleBlocks = useMemo(() => {
+  const historyBlocks = useMemo(() => {
     if (awaitingRule) return [];
     if (!filterHistory) return blocks;
     return blocks.filter((b) => {
@@ -502,6 +516,11 @@ export function SideChatPane({
       return !(typeof id === "string" && (id.startsWith(copiedIdPrefix) || inherited?.has(id)));
     });
   }, [blocks, inherited, filterHistory, copiedIdPrefix, awaitingRule]);
+  const visibleBlocks = useZofTranscriptBlocks(
+    historyBlocks,
+    childId,
+    session?.zofVerificationRepository ?? null,
+  );
 
   const bubbleCacheRef = useRef<BubbleCache>(createBubbleCache());
   const bubbles = useMemo<Bubble[]>(() => {
@@ -617,7 +636,11 @@ export function SideChatPane({
   };
 
   return (
-    <SideChatScopes childId={childId}>
+    <SideChatScopes
+      childId={childId}
+      checkRepository={session?.zofVerificationRepository}
+      canStartCheck={!readOnly && !starting && isEditorLevel(session?.permissionLevel ?? null)}
+    >
       {/* Keys pressed in here belong to the side chat, not the parent's question. */}
       {/* Focusable, so a click in a side chat's transcript keeps the keyboard in it. */}
       <div
@@ -722,10 +745,10 @@ export function SideChatPane({
         {!readOnly && !starting && (
           <SelectionPopup
             containerRef={transcriptRef}
-            onReply={(text) => {
+            onReply={(text, sourceItemId) => {
               useChatStore.getState().updateSideChatComposer(composerKey, (current) => ({
                 ...current,
-                ...appendReplyQuote(current, text),
+                ...appendReplyQuote(current, text, sourceItemId),
               }));
             }}
           />
@@ -1411,6 +1434,32 @@ function SideChatComposer({
       setCommandNotice(highlight.refusal);
       return true;
     };
+    const check = zofCommandTarget(
+      text,
+      quotes,
+      session?.zofVerificationRepository,
+      carriesMessageContext({ quotes: [], text }, files, sendContext),
+    );
+    if (check) {
+      if ("error" in check) {
+        setCommandNotice(check.error);
+        return;
+      }
+      if (pending || starting || !isEditorLevel(session?.permissionLevel ?? null)) return;
+      const submitted = useChatStore.getState().sideChatComposers[composerKey];
+      setCommandNotice(null);
+      void startZofCheck(queryClient, childId, check.itemId).then(
+        () => {
+          if (useChatStore.getState().sideChatComposers[composerKey] === submitted)
+            clearComposer(composerKey);
+        },
+        (error: unknown) =>
+          setCommandNotice(
+            error instanceof Error ? error.message : "Could not start the Zof check.",
+          ),
+      );
+      return;
+    }
     if (pending) {
       if (!canSend || starting || !onStart || refused()) return;
       // Keep the text so a failed fork can be retried without re-typing.
