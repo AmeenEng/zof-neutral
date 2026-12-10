@@ -469,5 +469,6 @@ FROM server-runtime AS azure-pilot
 COPY deploy/azure/config.yaml /app/deploy/azure/config.yaml
 COPY deploy/azure/branding-assets/ /app/deploy/azure/branding-assets/
 COPY deploy/azure/agents/zof/ /app/deploy/azure/agents/zof/
+COPY deploy/azure/agents/claude-advisory/ /app/deploy/azure/agents/claude-advisory/
 
 FROM server-runtime AS runtime

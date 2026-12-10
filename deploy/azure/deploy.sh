@@ -57,7 +57,8 @@ shopt -u nocasematch
 if [[ $dry == false ]]; then
     mkdir "$tmp/source"
     git -C "$root" archive "$sha" | tar -xf - -C "$tmp/source"
-    for packaged in config.yaml branding-assets/logo.png branding-assets/favicon.png branding-assets/logo-dark.png agents/zof/config.yaml; do
+    for packaged in config.yaml branding-assets/logo.png branding-assets/favicon.png branding-assets/logo-dark.png \
+        agents/zof/config.yaml agents/claude-advisory/config.yaml; do
         [[ -s "$tmp/source/deploy/azure/$packaged" ]] || die "Missing from committed image source: deploy/azure/$packaged"
     done
 fi
@@ -81,15 +82,13 @@ secrets = {
     "DATABASE_URL": "database-url",
     "OMNIGENT_ACCOUNTS_INIT_ADMIN_PASSWORD": "accounts-init-admin-password",
     "OMNIGENT_ACCOUNTS_COOKIE_SECRET": "accounts-cookie-secret",
-    "ANTHROPIC_API_KEY": "anthropic-api-key",
-    "OPENAI_API_KEY": "openai-api-key",
 }
 settings = {
     "OMNIGENT_AUTH_ENABLED": "1", "OMNIGENT_AUTH_PROVIDER": "accounts",
     "OMNIGENT_ACCOUNTS_BASE_URL": f"https://{name}.{domain}", "OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME": "admin",
     "OMNIGENT_PUBLIC_SHARING": "0", "OMNIGENT_DEFAULT_PUBLIC_SESSIONS": "off",
     "OMNIGENT_ADMIN_CREDENTIALS_PATH": "/data/admin-credentials",
-    "OMNIGENT_BUILTIN_AGENT_DIRS": "/app/deploy/azure/agents/zof",
+    "OMNIGENT_BUILTIN_AGENT_DIRS": "/app/deploy/azure/agents/zof:/app/deploy/azure/agents/claude-advisory",
     "OMNIGENT_CONFIG": "/app/deploy/azure/config.yaml", "PILOT_DB_HOST": db_host,
 }
 # Check prerequisites in the server process before the public setup route can exist.

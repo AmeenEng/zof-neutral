@@ -21,21 +21,26 @@ Before a release, the operator provides these resources in the selected subscrip
 | `database-url` | `DATABASE_URL` |
 | `accounts-init-admin-password` | `OMNIGENT_ACCOUNTS_INIT_ADMIN_PASSWORD` |
 | `accounts-cookie-secret` | `OMNIGENT_ACCOUNTS_COOKIE_SECRET` |
-| `anthropic-api-key` | `ANTHROPIC_API_KEY` |
-| `openai-api-key` | `OPENAI_API_KEY` |
 
 ## Accounts and hosts
 
 The pilot pins built-in accounts. An empty database gets the initial `admin` account before routes are served. The startup guard refuses an empty bootstrap password or cookie secret. Once a password account exists, public setup returns 409 and restarting with a new bootstrap secret leaves the existing password in effect. Rotate an existing account through the account or member settings. The accounts router requires an administrator to mint an invite and redeems it once before registration; OIDC sign-in and callback routes are absent in this mode. Invite URLs grant access and belong in a private channel.
 
-The server coordinates sessions. Direct Zof, Claude and Codex each need a compatible execution host. For this pilot an invited user installs the same release on a trusted machine, provisions the native CLI authentication and the workspace, then runs:
+### Register an editor's pilot host
 
-```sh
-omnigent login "$PILOT_HTTPS_URL"
-omnigent host --server "$PILOT_HTTPS_URL"
-```
+1. The operator provisions an isolated, trusted host for the editor, installs the same Neutral release, and prepares the approved repository and workspace. Configure the pilot's Claude Agent SDK connection on that host. Configure the Codex connection there if offering Codex. Use a pilot-scoped provider identity and a workspace appropriate for everyone who can run commands in it.
+2. The administrator invites the editor to Zof. After redeeming the invite, the editor runs these commands in their dedicated host account. At the login prompt they replace the default `admin` username with their invited Zof username and enter their own password. The pilot supplies the model connection.
 
-Select the registered host for the chat. A real repository diff comes from the workspace available to that host. The Azure profile has no managed sandbox provider. A separately provisioned managed host would require its own supported launcher and compatible host image. The Neutral server calls Copilot over the private network after checking the session and actor. Keep the shared Copilot token and server model keys out of browser code, host environments and agent shells.
+   ```sh
+   omnigent login "$PILOT_HTTPS_URL"
+   omnigent host --server "$PILOT_HTTPS_URL"
+   ```
+
+3. In New Chat, select that online host, its prepared workspace and **Claude Agent SDK** (`claude-advisory`), described as requiring a pilot-managed connection on the assigned host. Host registration belongs to the signed-in Zof user. Each editor sees their own registered hosts. If named session editing is enabled, the chat owner can grant another invited user **Can edit** on that chat. The registering user retains ownership of the host.
+
+The Claude Agent SDK supports advisory diff review on the registered host. **Claude Code** uses ordinary Claude Native for terminal work with advisory disabled. **Codex** uses Codex Native and supports advisory on a turn bound to the exact submitted user input. Direct Zof also runs on a registered host. The pilot Container App coordinates these sessions. The Azure profile has no managed sandbox provider.
+
+Keep the pilot's model connection on the trusted host. Keep the Copilot service token on the Neutral server, which checks the session and actor before contacting private Copilot. Keep provider secrets, host tokens and account passwords out of chat and invite links. The Container App omits server-side Anthropic and OpenAI keys. Optional server-side features requiring those providers need separate operator configuration.
 
 ## Preview locally
 
@@ -57,5 +62,7 @@ deploy/azure/deploy.sh --dry-run
 
 1. Agree the rollout with the owner and post a CLAIM on the `dash` board. Confirm the private Copilot origin, tenant, registered host, DNS and access grants. Verify the expected Git revision contains the complete integration and pilot assets.
 2. Set the resource variables above to the approved resources. Use Azure CLI with the Container Apps commands installed. Run `deploy/azure/deploy.sh` from the reviewed checkout. It uploads a Git archive of the commit. ARM updates the dedicated app in incremental mode. An existing app with a different ownership tag is refused.
-3. Sign in as `admin` through the printed deployment's Container Apps HTTPS origin. Check public setup is closed, a registration without an invite is refused, and a single-use invite admits its recipient. In a fresh Zof chat verify a streamed advisory answer. In a Codex Native chat on a registered host, ask Zof to review a known diff and verify that the intended diff reaches Zof and the answer ends with the advisory notice. A pilot that also offers Claude SDK can run this check in that chat. For the planned gate-off check, the operator can temporarily remove the `ZOF_COPILOT_URL` environment binding in an approved revision and confirm the existing chat shows the unconfigured message on its next turn.
-4. Post a RELEASE on the board with the Git SHA, image digest and acceptance result. For a rollback, redeploy the previously recorded working digest against a compatible database. Keep credentials and invite URLs out of the board.
+3. Sign in as `admin` at the printed HTTPS origin. Check public setup is closed, registration without an invite is refused, and a single-use invite admits its recipient. As the invited editor, open a fresh Zof chat and verify a streamed advisory answer.
+4. Put a distinctive, nonsecret change in the prepared workspace. In the **Claude Agent SDK** chat, ask `@Zof review this diff`. Confirm the advisory tool receives the intended diff and the answer ends with the advisory notice. Repeat in **Codex** using its own submitted review request. Confirm that **Claude Code** supports terminal work with advisory unavailable. The phrase `@Zof, check this` on a change post is reserved for recorded verification.
+5. With two invited editors, check the second account cannot select the first account's host in New Chat or open its private chat. Share only a disposable pilot-managed Claude chat with the second editor using edit access. Submit distinct requests from the two accounts in succession, using harmless markers. Check the advisory calls use the submitting editor and the correct turn for each request in authorized operator diagnostics. After removing edit access, confirm that account cannot submit a further request.
+6. For the planned gate-off check, temporarily remove the `ZOF_COPILOT_URL` binding in an approved revision and confirm an existing chat shows the unconfigured message on its next turn. Post a RELEASE on the board with the Git SHA, image digest and acceptance result. For rollback, redeploy the previously recorded working digest against a compatible database. Keep credentials and invite URLs out of the board.
