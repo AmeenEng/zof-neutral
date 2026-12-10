@@ -15,11 +15,12 @@ from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_run
 from omnigent.server.accounts_store import SqlAlchemyAccountStore
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_OWNER
 from omnigent.server.passwords import hash_password
+from omnigent.server.routes._sessions import orchestration
 from omnigent.server.routes._sessions.orchestration import (
     _mark_runner_sessions_offline_once,
     _relay_runner_stream_once,
 )
-from omnigent.server.schemas import ErrorDetail
+from omnigent.server.schemas import ErrorDetail, SessionEventInput
 from omnigent.server.zof_turn import (
     ZOF_TURNS_LABEL,
     discard_zof_turns,
@@ -211,3 +212,73 @@ async def test_disconnect_revokes_idle_room_grant_without_probing_dormant_rooms(
     )
     cleanup.assert_called_once_with(store, granted, runner_id=runner)
     assert not store.get_labels(granted, (ZOF_TURNS_LABEL,))
+
+
+@pytest.mark.parametrize("scenario", ["never-enabled", "admitted", "adopted", "rebound"])
+async def test_relay_transport_loss_retires_only_its_uncertain_turns(
+    db_uri, monkeypatch, scenario
+):
+    from omnigent.server import zof_turn
+
+    monkeypatch.delenv("ZOF_COPILOT_URL", raising=False)
+    monkeypatch.setattr(orchestration, "_zof_grants_observed", False, raising=False)
+    monkeypatch.setattr(orchestration, "_RELAY_RETRY_INTERVAL_S", 0)
+    store = SqlAlchemyConversationStore(db_uri)
+    runner = "lost-runner"
+    conv = store.create_conversation(runner_id=runner, harness_override="zof")
+    cleanup = Mock(wraps=discard_zof_turns)
+    monkeypatch.setattr(zof_turn, "discard_zof_turns", cleanup)
+    frames = iter((b'data: {"type":"session.heartbeat"}\n\n', b"", b"data: [DONE]\n\n"))
+    cleanups_before_connect = []
+
+    def respond(request):
+        if request.method == "POST":
+            item_id = json.loads(request.content)["persisted_item_id"]
+            return httpx.Response(202, headers={"X-Omnigent-Zof-Accepted-Input": item_id})
+        cleanups_before_connect.append(cleanup.call_count)
+        return httpx.Response(200, content=next(frames))
+
+    async with httpx.AsyncClient(
+        base_url="http://runner", transport=httpx.MockTransport(respond)
+    ) as client:
+        if scenario != "never-enabled":
+            with monkeypatch.context() as enabled:
+                enabled.setenv("ZOF_COPILOT_URL", "https://copilot.example.test")
+                enabled.setenv("ZOF_TENANT_ID", "fixture")
+                event = SessionEventInput(
+                    type="message",
+                    data={
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": "hello"}],
+                    },
+                )
+                item = await orchestration._forward_event_to_runner(
+                    conv.id,
+                    conv,
+                    event,
+                    store,
+                    client,
+                    created_by="editor",
+                    zof_human_actor="editor",
+                )
+            assert store.get_labels(conv.id, (ZOF_TURNS_LABEL,))
+        adopted = store.get_conversation(conv.id) if scenario == "adopted" else None
+        if adopted:
+            monkeypatch.setattr(orchestration, "_zof_grants_observed", False)  # fresh server
+        if scenario == "rebound":
+            store.replace_runner_id(conv.id, "successor", expected_runner_id=runner)
+            assert register_zof_turn(store, conv.id, item, "editor", runner_id="successor")
+        retained = store.get_labels(conv.id, (ZOF_TURNS_LABEL,)) if scenario == "rebound" else {}
+        relay = orchestration._ensure_runner_relay(
+            conv.id, runner, client, store, conversation=adopted
+        )
+        assert relay is not None
+        await relay.task
+
+    assert next(frames, None) is None
+    if scenario == "never-enabled":
+        cleanup.assert_not_called()
+    else:
+        cleanup.assert_called_once_with(store, conv.id, runner_id=runner)
+        assert cleanups_before_connect == [0, 1, 1]
+    assert store.get_labels(conv.id, (ZOF_TURNS_LABEL,)) == retained

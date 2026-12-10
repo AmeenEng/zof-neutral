@@ -466,6 +466,7 @@ from omnigent.server.subagent_activity import (
     record_subagent_activity,
 )
 from omnigent.session_event_batch import MAX_SESSION_EVENT_REQUEST_BYTES
+from omnigent.session_level_cap import ZOF_TURNS_LABEL
 from omnigent.spec.types import (
     AgentSpec,
     Phase,
@@ -9234,6 +9235,8 @@ async def _forward_event_to_runner(
             runner_id=zof_runner,
         )
     ):
+        global _zof_grants_observed
+        _zof_grants_observed = True
         runner_body["ask_zof_available"] = True
 
     # The runner's sessions-native POST returns 202 immediately
@@ -10097,6 +10100,8 @@ async def _dispatch_session_event_to_runner_impl(
                     startup_input_id=startup_input.input_id if startup_input else None,
                     runner_id=conv.runner_id,
                 ):
+                    global _zof_grants_observed
+                    _zof_grants_observed = True
                     reserved_pending = pending_id
             accepted_attempt = await _forward_native_terminal_message(
                 runner_client,
@@ -10235,6 +10240,10 @@ async def _dispatch_session_event_to_runner_impl(
 RUNNER_DISCONNECT_GRACE_S: float = float(RUNNER_LIVENESS_TTL_S)
 # Delay between relay stream reconnect attempts inside the grace window.
 _RELAY_RETRY_INTERVAL_S: float = 0.5
+
+# A live disable does not retire grants already admitted or observed by this server.
+_zof_grants_observed = False
+
 # Version marker for the bounded relay recovery event contract. Keep this on
 # every connected/ready row so rollout queries can separate old and new shapes.
 _RELAY_TELEMETRY_SCHEMA = "runner_stream_recovery.v1"
@@ -10820,6 +10829,15 @@ async def _relay_runner_stream(
             return
         except _RelayTransportLost as lost:
             now = loop.time()
+            if outage_id is None and runner_id is not None and conversation_store is not None:
+                from omnigent.server.zof_turn import discard_zof_turns
+                from omnigent.zof.copilot_client import load_settings
+
+                if _zof_grants_observed or load_settings() is not None:
+                    # The no-replay stream may have lost the turn's only completion receipt.
+                    await asyncio.to_thread(
+                        discard_zof_turns, conversation_store, session_id, runner_id=runner_id
+                    )
             # A ready heartbeat confirms recovery, even on a brief connection.
             # Its next disconnect starts a new outage with a full grace window.
             if deadline is None or lost.stream_ready or now - started > RUNNER_DISCONNECT_GRACE_S:
@@ -12017,6 +12035,9 @@ def _ensure_runner_relay(
             extra={"session_id": session_id},
         )
         return None
+    if conversation is not None and conversation.labels.get(ZOF_TURNS_LABEL):
+        global _zof_grants_observed
+        _zof_grants_observed = True
     stopped_runner_id = _intentional_stop_sessions.get(session_id)
     if stopped_runner_id is not None and stopped_runner_id != runner_id:
         _intentional_stop_sessions.pop(session_id, None)
