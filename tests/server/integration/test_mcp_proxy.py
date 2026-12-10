@@ -415,11 +415,13 @@ async def test_ask_zof_bound_forward_checks_current_actor_and_edit_on_release(
             "tools/call", params={"name": "ask_zof", "arguments": {"request": "review"}}
         )
 
-        async def call(grant, *, bound=True):
+        async def call(grant, *, bound=True, arguments=None):
             return await client.post(
                 f"{base}/mcp",
                 headers={**(headers if bound else cookies[owner]), **grant},
-                json=rpc,
+                json=rpc
+                if arguments is None
+                else _jsonrpc("tools/call", params={"name": "ask_zof", "arguments": arguments}),
             )
 
         async with (
@@ -444,16 +446,38 @@ async def test_ask_zof_bound_forward_checks_current_actor_and_edit_on_release(
                 assert (await call(old)).status_code == 403 and not calls
                 acknowledge = True
                 legacy = await send(editor, "@Zof review this diff")
-                unavailable = await call(legacy)
                 from omnigent.zof.workspace_review import DIFF_ERRORS, DIFF_HEADER
 
-                assert unavailable.json()["error"]["message"] == DIFF_ERRORS["unavailable"]
-                assert DIFF_HEADER not in unavailable.headers and not calls
+                for args in (
+                    {"request": "review"},
+                    {"request": "review", "diff": "model-supplied patch"},
+                ):
+                    unavailable = await call(legacy, arguments=args)
+                    assert not calls
+                    assert unavailable.json()["error"]["message"] == DIFF_ERRORS["unavailable"]
+                    assert DIFF_HEADER not in unavailable.headers
                 store = SqlAlchemyConversationStore(db_uri)
                 finish_zof_turn(
                     store,
                     sid,
                     legacy["X-Omnigent-Input-Item-Id"],
+                    runner_id=store.get_conversation(sid).runner_id,
+                )
+                patch = "-Hello red\n+Hello blue"
+                pasted = await send(editor, "@Zof review this diff\n\n" + patch)
+                with monkeypatch.context() as manual:
+                    advice = AsyncMock(return_value="Fixture advice")
+                    manual.setattr(ask_zof, "chat_sync", advice)
+                    result = await call(pasted, arguments={"request": "review", "diff": patch})
+                    assert result.status_code == 200 and "Fixture advice" in result.text
+                    assert (
+                        advice.await_args.kwargs["message"] == "review\n\n--- diff ---\n" + patch
+                    )
+                    assert advice.await_args.kwargs["actor_id"] == editor
+                finish_zof_turn(
+                    store,
+                    sid,
+                    pasted["X-Omnigent-Input-Item-Id"],
                     runner_id=store.get_conversation(sid).runner_id,
                 )
             if harness == "codex-native":
