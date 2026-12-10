@@ -13,6 +13,38 @@ from httpx_sse import EventSource
 from omnigent.zof.copilot_client import ZofCopilotError, _bounded_content, _untraced_send
 
 ID = re.compile(r"[a-zA-Z0-9_-]{1,64}")
+_LINK_OR_HTML = re.compile(r"[<>]|//|\bwww\.|\b(?:https?|mailto|data|javascript):\S|\]\(", re.I)
+
+
+def _with_source_titles(answer: str, row: dict[str, Any]) -> str:
+    citations, sources = row.get("citations"), row.get("sources")
+    if not isinstance(citations, list) or not isinstance(sources, list):
+        return answer
+    cited = {n for n in citations if type(n) is int and n > 0}
+    titles: dict[int, str] = {}
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        n = source.get("n")
+        if type(n) is not int or n not in cited:
+            continue
+        title = source.get("title")
+        if (
+            n in titles
+            or "hidden" in source
+            or not isinstance(title, str)
+            or not title.strip()
+            or len(title) > 240
+            or not title.isprintable()
+            or title.lstrip().startswith("/")
+            or _LINK_OR_HTML.search(title)
+        ):
+            titles[n] = ""
+        else:
+            titles[n] = title
+    # Console displays cited sources by their original number. Keep duplicate numbers ambiguous.
+    visible = [titles[n] for n in sorted(titles) if titles[n]][:8]
+    return answer + "\n\nSources\n- " + "\n- ".join(visible) if visible else answer
 
 
 class WorkspaceUnavailable(Exception):
@@ -174,7 +206,7 @@ class ConsoleTurns:
                                 "status": "complete" | "no_answer",
                             }
                         ] if answer.strip():
-                            return answer
+                            return _with_source_titles(answer, matches[0])
                     break
                 cursor = page.get("nextCursor")
                 if not isinstance(cursor, str):

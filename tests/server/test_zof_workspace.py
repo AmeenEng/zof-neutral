@@ -98,16 +98,71 @@ async def test_console_turn_checks_exact_saved_pair_and_keeps_answer_private(fau
             assert calls.count("/api/copilot/conversations") == 1
 
 
-async def test_unlinked_workspace_request_needs_connection_but_generic_chat_remains_available():
+@pytest.mark.parametrize("configured", [False, True])
+async def test_unlinked_workspace_request_needs_connection_but_generic_chat_remains_available(
+    monkeypatch, configured
+):
     from unittest.mock import AsyncMock
 
     from fastapi import FastAPI, Request
 
+    from omnigent.server.zof_console_connection import ZofConsoleConnectionError
     from omnigent.server.zof_workspace_answers import CONNECT, workspace_turn
 
-    request = Request({"type": "http", "app": FastAPI(), "headers": []})
-    for question, expected in [(QUESTION, CONNECT), ("How many days are in a week?", None)]:
+    app = FastAPI()
+    lookup = AsyncMock(side_effect=ZofConsoleConnectionError("not_linked"))
+    monkeypatch.setattr("omnigent.server.zof_workspace_answers.resolve_zof_console_grant", lookup)
+    app.state.zof_console_connection = object() if configured else None
+    request = Request({"type": "http", "app": app, "headers": []})
+    expected_workspace = (
+        CONNECT
+        if configured
+        else (
+            "Workspace questions are unavailable on this server. "
+            "Ask your Neutral administrator to enable the Zof Console connection."
+        )
+    )
+    for question, expected in [
+        (QUESTION, expected_workspace),
+        ("How many days are in a week?", None),
+    ]:
         reply = await workspace_turn(
             request, None, "room", "actor", "source", question, AsyncMock()
         )
         assert (reply.text if reply else None) == expected
+    assert lookup.await_count == (2 if configured else 0)
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {},
+        {"citations": [1], "sources": [{"n": 1, "hidden": True, "title": "Redacted title"}]},
+        {"sources": [{"n": 1, "title": "Uncited title"}], "citations": [True, "1", 0, {}]},
+        {
+            "citations": [1, 2, 3, 4, 5, 6],
+            "sources": [
+                {"n": 1, "title": "https://example.test/private"},
+                {"n": 2, "title": "<b>HTML</b>"},
+                {"n": 3, "title": "two\nlines"},
+                {"n": 4, "title": "one interpretation"},
+                {"n": 4, "title": "another"},
+                {"n": 5, "title": 123},
+                {"n": 6, "url": "/private-only"},
+            ],
+        },
+    ],
+)
+async def test_private_read_leaves_prose_exact_without_usable_citations(metadata):
+    prose = "  A saved answer.\n\n"
+    row = {"id": "reply", "role": "assistant", "text": prose, "status": "complete", **metadata}
+    calls = []
+
+    def history(req):
+        calls.append((req.method, req.url.path))
+        return httpx.Response(200, json={"messages": [row], "nextCursor": None})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(history)) as client:
+        turn = ConsoleTurns(client, "https://console.example.test", "fixture-only")
+        assert await turn.read(CONVERSATION, "reply") == prose
+    assert calls == [("GET", "/api/copilot/conversations/conv_1/messages")]

@@ -40,6 +40,10 @@ from omnigent.zof.copilot_client import MAX_MESSAGE_CHARS, message_units
 NO_ACCESS = "I couldn’t access your Zof workspace. Check your Zof Console connection in Settings."
 GENERIC_NOTICE = "General advice only. This reply has no access to your Zof Console workspace."
 CONNECT = "Connect your own Zof Console account in Settings to ask about your workspace."
+SERVER_SETUP = (
+    "Workspace questions are unavailable on this server. "
+    "Ask your Neutral administrator to enable the Zof Console connection."
+)
 PRIVATE_NOTICE = "The workspace answer is private to the person who asked."
 REF = re.compile(r"[A-Za-z0-9_-]{40,1024}")
 NO_STORE = {"Cache-Control": "private, no-store"}
@@ -188,15 +192,14 @@ async def workspace_turn(
     """None selects the generic service only for a genuinely unlinked/general request."""
     if generic_request(question):
         return None
-    grant = None
-    if getattr(request.app.state, "zof_console_connection", None) is not None:
-        try:
-            grant = await resolve_zof_console_grant(request, actor)
-        except ZofConsoleConnectionError as exc:
-            if exc.code != "not_linked":
-                return WorkspaceReply(NO_ACCESS)
-    if grant is None:
-        return WorkspaceReply(CONNECT) if PERSONAL.search(question) else None
+    if getattr(request.app.state, "zof_console_connection", None) is None:
+        return WorkspaceReply(SERVER_SETUP) if PERSONAL.search(question) else None
+    try:
+        grant = await resolve_zof_console_grant(request, actor)
+    except ZofConsoleConnectionError as exc:
+        if exc.code == "not_linked":
+            return WorkspaceReply(CONNECT) if PERSONAL.search(question) else None
+        return WorkspaceReply(NO_ACCESS)
     if len(question) > MAX_MESSAGE_CHARS or message_units(question) > MAX_MESSAGE_CHARS:
         return WorkspaceReply("Shorten this workspace question and send it again.")
 

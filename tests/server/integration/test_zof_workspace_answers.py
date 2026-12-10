@@ -34,6 +34,7 @@ async def test_saved_answer_is_only_released_to_original_browser(
     actor = "editor@example.test"
     question = "@Zof which runs failed in my workspace?"
     private = "Private project answer number 47."
+    titles = ["Checkout retry — EUR", "Invoice Export (v2)"]
     bearer = "zofneutral_" + "a" * 43
     company = "company-personal"
     history_reads = 0
@@ -87,7 +88,19 @@ async def test_saved_answer_is_only_released_to_original_browser(
             json={
                 "messages": [
                     {"id": "msg_1", "role": "user", "text": question},
-                    {"id": "msg_2", "role": "assistant", "text": private, "status": "complete"},
+                    {
+                        "id": "msg_2",
+                        "role": "assistant",
+                        "text": private,
+                        "status": "complete",
+                        "citations": [2, 3, 1],
+                        "sources": [
+                            {"n": 2, "title": titles[1], "url": "/reports/private"},
+                            {"n": 3, "hidden": True, "kind": "run"},
+                            {"n": 1, "title": titles[0], "url": "/runs/private"},
+                            {"n": 4, "title": "Uncited item", "url": "/other"},
+                        ],
+                    },
                 ],
                 "nextCursor": None,
             },
@@ -222,7 +235,7 @@ async def test_saved_answer_is_only_released_to_original_browser(
             assert result.status_code == 200
             assert all(
                 value not in result.text
-                for value in (private, bearer, company, "owned_thread", "msg_2")
+                for value in (private, bearer, company, "owned_thread", "msg_2", *titles)
             )
             found = re.search(
                 r"\[View private workspace answer\]\((/v1/sessions/[^)/]+"
@@ -246,7 +259,8 @@ async def test_saved_answer_is_only_released_to_original_browser(
                 )
             assert history_reads == 1
             ok = await client.get(path, headers=cookies[actor])
-            assert ok.json() == {"answer": private} and "no-store" in ok.headers["cache-control"]
+            assert ok.json() == {"answer": private + "\n\nSources\n- " + "\n- ".join(titles)}
+            assert "no-store" in ok.headers["cache-control"]
             assert history_reads == 2
             other = store.fork_conversation(sid).id
             copied = store.list_items(other).data
