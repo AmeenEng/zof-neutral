@@ -7741,13 +7741,16 @@ function NewChatLandingContent({
                 }
               />
             ) : (
-              <BrandLogo variant="eyes" className="h-14 w-auto shrink-0" />
+              <BrandLogo
+                variant="eyes"
+                className={cn("h-14 w-auto shrink-0", !heading && "opacity-40")}
+              />
             )}
-            {siblingSourceId || isMobileViewport || selectedProject || heading ? (
+            {siblingSourceId || selectedProject || heading ? (
               <h1 className="min-w-0 break-words text-center text-[28px] md:text-[2.15em] font-normal tracking-[-0.05em] text-foreground line-clamp-2 sm:text-left">
                 {siblingSourceId
                   ? "Add nested agent"
-                  : isMobileViewport
+                  : isMobileViewport && heading
                     ? "Start a new session in"
                     : selectedProject || heading}
               </h1>

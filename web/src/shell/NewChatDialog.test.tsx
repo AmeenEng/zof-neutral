@@ -8665,6 +8665,28 @@ describe("NewChatLandingScreen", () => {
     expect(new Headers(init?.headers).has("Content-Type")).toBe(false);
   });
 
+  it.each(["wide", "narrow"])(
+    "shows only the muted Zof logo above the composer on a %s screen",
+    async (width) => {
+      const restore = width === "narrow" ? forceMobileViewport() : undefined;
+      try {
+        renderLanding({
+          branding: {
+            app_name: "Zof",
+            heading: "",
+            logos: { main: "/v1/branding/logo/main", loading: null, favicon: null },
+            powered_by: true,
+          },
+        });
+        await screen.findByTestId("new-chat-landing-input");
+        expect(screen.queryByRole("heading", { level: 1 })).not.toBeInTheDocument();
+        expect(screen.getByRole("img", { name: "Zof" })).toHaveClass("opacity-40");
+      } finally {
+        restore?.();
+      }
+    },
+  );
+
   it("shows the default hero heading in the normal new-session flow (no project)", async () => {
     // Without a `?project=` param the session is unfiled — the hero keeps its
     // generic prompt, and there is no project chip in the tray.
