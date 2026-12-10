@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { authenticatedFetch } from "./identity";
+import { authenticatedFetch, getIdentityStatus } from "./identity";
+import { getOmnigentHostGeneration, getOmnigentServerIdentity } from "./host";
 import type { ReplyQuote } from "./replyDraft";
 import { apiErrorFromResponse } from "./sessionsApi";
 
@@ -40,7 +41,7 @@ export function zofCommandTarget(
   quotes: readonly Pick<ReplyQuote, "before" | "sourceItemId">[],
   repository: string | null | undefined,
   hasOtherContext: boolean,
-): { itemId: string } | { error: string } | null {
+): { itemId: string; repository: string } | { error: string } | null {
   const authored = [...quotes.map((quote) => quote.before.trim()), text.trim()].filter(Boolean);
   if (!authored.some((part) => part.toLowerCase() === ZOF_CHECK_COMMAND.toLowerCase())) return null;
   if (!repository) return { error: "Zof verification is unavailable in this session." };
@@ -56,15 +57,32 @@ export function zofCommandTarget(
         "Select a posted change, choose Reply, and send @Zof, check this. You can also use the action on the message.",
     };
   }
-  return { itemId: quote.sourceItemId };
+  return { itemId: quote.sourceItemId, repository };
 }
 
-export const zofCheckKey = (sessionId: string, itemId: string) =>
+export function zofCheckViewer() {
+  const identity = getIdentityStatus();
+  return JSON.stringify([
+    getOmnigentServerIdentity() ?? getOmnigentHostGeneration(),
+    identity.kind,
+    identity.kind === "signedIn" ? identity.userId : null,
+  ]);
+}
+
+export const zofCheckItemKey = (sessionId: string, itemId: string) =>
   ["zof-check", sessionId, itemId] as const;
+
+export const zofCheckKey = (
+  sessionId: string,
+  itemId: string,
+  repository: string,
+  viewer = zofCheckViewer(),
+) => [...zofCheckItemKey(sessionId, itemId), repository.toLowerCase(), viewer] as const;
 
 async function requestCheck(
   sessionId: string,
   itemId: string,
+  repository: string,
   method: "GET" | "POST",
   signal?: AbortSignal,
 ) {
@@ -72,11 +90,23 @@ async function requestCheck(
   const response = await authenticatedFetch(path, { method, signal });
   if (method === "GET" && response.status === 404) return null;
   if (!response.ok) throw await apiErrorFromResponse(response);
-  return (await response.json()) as ZofCheck;
+  const check = (await response.json()) as ZofCheck | null;
+  if (
+    check?.source_item_id !== itemId ||
+    typeof check.repo !== "string" ||
+    check.repo.toLowerCase() !== repository.toLowerCase()
+  )
+    throw new Error("The Zof receipt does not match this message and repository.");
+  return check;
 }
 
-export function getZofCheck(sessionId: string, itemId: string, signal?: AbortSignal) {
-  return requestCheck(sessionId, itemId, "GET", signal);
+export function getZofCheck(
+  sessionId: string,
+  itemId: string,
+  repository: string,
+  signal?: AbortSignal,
+) {
+  return requestCheck(sessionId, itemId, repository, "GET", signal);
 }
 
 /** Share one submission between the message action and either composer. */
@@ -84,23 +114,31 @@ export async function startZofCheck(
   client: QueryClient,
   sessionId: string,
   itemId: string,
+  repository: string,
 ): Promise<ZofCheck> {
-  const key = zofCheckKey(sessionId, itemId);
-  const existing = client.getQueryData<ZofCheck | null>(key);
-  if (existing) return existing;
+  const key = zofCheckKey(sessionId, itemId, repository);
+  const existing = client.getQueryState<ZofCheck | null>(key);
+  if (
+    existing?.status === "success" &&
+    existing.data &&
+    existing.fetchStatus === "idle" &&
+    !existing.isInvalidated
+  )
+    return existing.data;
   return client.fetchQuery({
-    queryKey: [...key, "start"],
+    queryKey: ["start", ...key],
     staleTime: 0,
     retry: false,
     queryFn: async () => {
       await client.cancelQueries({ queryKey: key, exact: true });
-      const submitted = (await requestCheck(sessionId, itemId, "POST"))!;
+      const submitted = (await requestCheck(sessionId, itemId, repository, "POST"))!;
       // A repeated start may return a terminal run. Authenticate its receipt through
       // the same item-scoped read used for history before putting it on screen.
       const check =
-        submitted.status === "running" ? submitted : await getZofCheck(sessionId, itemId);
-      if (!check || check.source_item_id !== itemId)
-        throw new Error("The Zof receipt does not match this message.");
+        submitted.status === "running"
+          ? submitted
+          : await getZofCheck(sessionId, itemId, repository);
+      if (!check) throw new Error("The Zof receipt does not match this message.");
       client.setQueryData(key, check);
       return check;
     },

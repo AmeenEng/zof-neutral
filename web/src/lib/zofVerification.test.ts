@@ -80,6 +80,7 @@ describe("explicitly addressing Zof", () => {
       expect(restored.quotes[0]?.id).not.toBe("posted-item");
       expect(zofCommandTarget(restored.text, restored.quotes, repo, false)).toEqual({
         itemId: "posted-item",
+        repository: repo,
       });
     },
   );
@@ -87,6 +88,7 @@ describe("explicitly addressing Zof", () => {
     const draft = appendReplyQuote({ text: command }, "change", "posted-item");
     expect(zofCommandTarget(draft.text, draft.quotes, repo, false)).toEqual({
       itemId: "posted-item",
+      repository: repo,
     });
     expect(zofCommandTarget("hello", draft.quotes, repo, false)).toHaveProperty("error");
   });
@@ -95,30 +97,30 @@ describe("explicitly addressing Zof", () => {
 describe("item-scoped check requests", () => {
   it("submits once with no body and caches the receipt for both entry points", async () => {
     const client = new QueryClient();
-    const receipt = { status: "running", source_item_id: "post" };
+    const receipt = { status: "running", source_item_id: "post", repo };
     const fetch = vi
       .spyOn(identity, "authenticatedFetch")
       .mockResolvedValue(Response.json(receipt));
     await Promise.all([
-      startZofCheck(client, "session/1", "post"),
-      startZofCheck(client, "session/1", "post"),
+      startZofCheck(client, "session/1", "post", repo),
+      startZofCheck(client, "session/1", "post", repo),
     ]);
-    expect(await startZofCheck(client, "session/1", "post")).toEqual(receipt);
+    expect(await startZofCheck(client, "session/1", "post", repo)).toEqual(receipt);
     expect(fetch).toHaveBeenCalledExactlyOnceWith("/v1/sessions/session%2F1/items/post/zof-check", {
       method: "POST",
       signal: undefined,
     });
-    expect(client.getQueryData(zofCheckKey("session/1", "post"))).toEqual(receipt);
+    expect(client.getQueryData(zofCheckKey("session/1", "post", repo))).toEqual(receipt);
     client.clear();
   });
   it("confirms a completed repeated start through the authenticated receipt read", async () => {
     const client = new QueryClient();
-    const check = { status: "failed", source_item_id: "post", result_item_id: "result" };
+    const check = { status: "failed", source_item_id: "post", repo, result_item_id: "result" };
     const fetch = vi
       .spyOn(identity, "authenticatedFetch")
       .mockResolvedValueOnce(Response.json({ ...check, status: "passed" }))
       .mockResolvedValueOnce(Response.json(check));
-    expect(await startZofCheck(client, "s", "post")).toEqual(check);
+    expect(await startZofCheck(client, "s", "post", repo)).toEqual(check);
     expect(fetch.mock.calls.map(([, options]) => options?.method)).toEqual(["POST", "GET"]);
     client.clear();
   });
@@ -127,11 +129,11 @@ describe("item-scoped check requests", () => {
       .spyOn(identity, "authenticatedFetch")
       .mockResolvedValueOnce(new Response(null, { status: 404 }))
       .mockResolvedValueOnce(Response.json({ detail: "Permission denied" }, { status: 403 }));
-    expect(await getZofCheck("s", "p")).toBeNull();
+    expect(await getZofCheck("s", "p", repo)).toBeNull();
     expect(fetch).toHaveBeenCalledWith("/v1/sessions/s/items/p/zof-check", {
       method: "GET",
       signal: undefined,
     });
-    await expect(getZofCheck("s", "p")).rejects.toThrow("Permission denied");
+    await expect(getZofCheck("s", "p", repo)).rejects.toThrow("Permission denied");
   });
 });

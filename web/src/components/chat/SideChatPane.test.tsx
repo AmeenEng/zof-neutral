@@ -865,7 +865,11 @@ describe("side-chat selection reply", () => {
       .spyOn(identity, "authenticatedFetch")
       .mockImplementation(async (path, options) => {
         if (String(path).includes("/zof-check") && options?.method === "POST")
-          return Response.json({ status: "running", source_item_id: "sent" });
+          return Response.json({
+            status: "running",
+            repo: "demo/payments",
+            source_item_id: "sent",
+          });
         return new Response(null, { status: 404 });
       });
     renderPane(<SideChatPane childId={childId} />);
