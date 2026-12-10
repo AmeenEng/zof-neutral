@@ -741,6 +741,68 @@ def register_agent_routes(
 
             conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
             actor = mcp_policy_actor(request, conv, user_id) if conv else _build_actor(user_id)
+            if tool_name == "ask_zof":
+                from pydantic import ValidationError
+
+                from omnigent.server.mcp_validation import validate_tool_call
+                from omnigent.server.zof_turn import require_zof_turn_actor
+                from omnigent.zof.ask_zof import AskZofArguments, ask_zof
+                from omnigent.zof.copilot_client import ZofCopilotError, load_settings
+
+                invalid = validate_tool_call(params, rpc_id)
+                if invalid is not None:
+                    return invalid
+                if load_settings() is None:
+                    return _mcp_error_response(
+                        rpc_id, -32000, ZofCopilotError("not_configured").user_message
+                    )
+                input_item_id = request.headers.get("X-Omnigent-Input-Item-Id", "")
+
+                async def current_actor() -> str:
+                    return await require_zof_turn_actor(
+                        request,
+                        session_id,
+                        input_item_id,
+                        conversation_store=conversation_store,
+                        permission_store=permission_store,
+                    )
+
+                turn_actor = await current_actor()
+                # Another editor may have queued input while this turn was still active.
+                actor = {**(actor or {}), "run_as": turn_actor}
+
+                async def execute_zof(arguments: dict[str, Any]) -> dict[str, Any]:
+                    # Policies may transform the arguments or wait for a human approval.
+                    if await current_actor() != turn_actor:
+                        raise HTTPException(403, "The Zof turn actor changed")
+                    try:
+                        args = AskZofArguments.model_validate(arguments)
+                    except ValidationError:
+                        return {"isError": True, "result": {"output": "Invalid ask_zof arguments"}}
+                    answer = await ask_zof(
+                        args.request,
+                        args.diff,
+                        args.files,
+                        session_id=session_id,
+                        actor_id=turn_actor,
+                    )
+                    return {"result": {"output": answer}}
+
+                response = await _handle_mcp_tools_call(
+                    rpc_id,
+                    session_id,
+                    params,
+                    conversation_store,
+                    agent_store,
+                    None,
+                    actor=actor,
+                    credential_user=user_id,
+                    request=request,
+                    execute_tool=execute_zof,
+                )
+                if await current_actor() != turn_actor:
+                    raise HTTPException(403, "The Zof turn actor changed")
+                return response
             return await _handle_mcp_tools_call(
                 rpc_id,
                 session_id,

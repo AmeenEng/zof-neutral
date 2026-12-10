@@ -1034,6 +1034,16 @@ def create_sessions_router(
         agent_cache=agent_cache,
     )
 
+    from omnigent.server.zof_direct import register_direct_zof_route
+
+    register_direct_zof_route(
+        router,
+        conversation_store=conversation_store,
+        permission_store=permission_store,
+        agent_store=agent_store,
+        agent_cache=agent_cache,
+    )
+
     register_agent_routes(
         router,
         conversation_store=conversation_store,

@@ -55,6 +55,7 @@ from omnigent.server.schemas import (
 from omnigent.spec import AgentSpec
 from omnigent.stores import AgentStore, ConversationStore
 from omnigent.stores.artifact_store import ArtifactStore
+from omnigent.zof.copilot_client import load_settings as load_zof_settings
 
 _logger = logging.getLogger(__name__)
 
@@ -483,13 +484,18 @@ def create_builtin_agents_router(
             suppressed: frozenset[str] = getattr(
                 request.app.state, "suppressed_agent_names", frozenset()
             )
+            visible = []
+            for agent in page.data:
+                if agent.name in suppressed or agent.id in PROACTIVE_AGENT_IDS:
+                    continue
+                summary = _to_agent_object(agent, agent_cache)
+                if summary.harness == "zof" and load_zof_settings() is None:
+                    # The picker also discovers agents from earlier sessions.
+                    suppressed |= {agent.name}
+                    continue
+                visible.append(summary)
             return AgentList(
-                data=[
-                    _to_agent_object(a, agent_cache)
-                    for a in page.data
-                    # The proactive agent runs only from its hidden tasks.
-                    if a.name not in suppressed and a.id not in PROACTIVE_AGENT_IDS
-                ],
+                data=visible,
                 first_id=page.first_id,
                 last_id=page.last_id,
                 has_more=page.has_more,

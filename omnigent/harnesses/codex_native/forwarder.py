@@ -8914,6 +8914,20 @@ async def _post_user_message(
             session_id,
             _source_id(params, item),
         )
+    # turn/start and turn/steer attach the delivery attempt as clientUserMessageId.
+    # Only a native userMessage with its own ids and echoed clientId proves that submission.
+    client_id = item.get("clientId")
+    native_receipt = (
+        client_id
+        if isinstance(client_id, str)
+        and re.fullmatch(r"[0-9a-f]{32}", client_id)
+        and _thread_id_from_params(params)
+        and isinstance(params.get("turnId"), str)
+        and params["turnId"]
+        and isinstance(item.get("id"), str)
+        and item["id"]
+        else None
+    )
     return await _post_external_item(
         client,
         session_id,
@@ -8921,6 +8935,7 @@ async def _post_user_message(
         item_data=item_data,
         response_id=_response_id(params),
         source_id=source_id or _source_id(params, item),
+        native_client_id=native_receipt,
     )
 
 
@@ -9552,6 +9567,7 @@ async def _post_external_item(
     response_id: str,
     message_id: str | None = None,
     source_id: str | None = None,
+    native_client_id: str | None = None,
 ) -> bool:
     """
     Post one external conversation item to AP.
@@ -9574,6 +9590,9 @@ async def _post_external_item(
         "item_data": item_data,
         "response_id": response_id,
     }
+    if native_client_id is not None:
+        # Delivery metadata is outside item_data and never becomes transcript content.
+        data["native_client_id"] = native_client_id
     if message_id is not None:
         data["message_id"] = message_id
     if source_id is not None:

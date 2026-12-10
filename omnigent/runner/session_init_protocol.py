@@ -89,6 +89,7 @@ class RunnerSessionInitEnvelope(BaseModel):  # type: ignore[explicit-any]  # Pyd
     # Whether the server can route. The runner holds no routing backends of
     # its own, so this is how it learns to advertise ``sys_advise_models``.
     smart_routing_available: bool = False
+    ask_zof_available: bool = False
     # Extra instructions from registered features, for native launches. The server sends
     # the text, or "" to clear it. It leaves the field out when a provider read fails, and
     # older servers never send it; either way, the runner keeps the text it already has.
@@ -124,6 +125,8 @@ def build_runner_session_init_payload(
         process that can route, so no call site has to remember to pass it.
     """
     from omnigent.inference_config import snapshot_runtime_config
+    from omnigent.session_level_cap import is_zof_turn_label
+    from omnigent.zof.copilot_client import load_settings
 
     if conversation.agent_id is None:
         raise ValueError("runner session initialization requires an agent_id")
@@ -145,11 +148,12 @@ def build_runner_session_init_payload(
         accepts_inferred_status=True,
         accepts_input_only_failures=True,
         smart_routing_available=smart_routing_available,
+        ask_zof_available=load_settings() is not None,
         snapshot=RunnerSessionInitSnapshot(
             created_at=conversation.created_at,
             updated_at=conversation.updated_at,
             workspace=conversation.workspace,
-            labels=conversation.labels,
+            labels={k: v for k, v in conversation.labels.items() if not is_zof_turn_label(k)},
             reasoning_effort=conversation.reasoning_effort,
             model_override=conversation.model_override,
             harness_override=conversation.harness_override,

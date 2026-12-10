@@ -767,6 +767,18 @@ _BUILTIN_CAPABILITIES: dict[str, HarnessCapabilities] = {
         streaming=True,
         instruction_delivery=_ID.COMPOSED_PER_TURN,
     ),
+    "zof": _C(
+        _IM.SDK_IN_PROCESS,
+        _EL.NONE,
+        _RS.COLD_ONLY,
+        _EF.NONE,
+        _MF.MULTI,
+        _AU.OMNIGENT_CREDENTIAL,
+        subagents=False,
+        interrupt=False,
+        streaming=True,
+        instruction_delivery=_ID.NOT_DELIVERED,
+    ),
 }
 
 # Builtin ACP CLI harnesses (omnigent/acp_cli_harnesses.py) run through the
@@ -804,6 +816,7 @@ _BUILTIN_CONTRIBUTION = HarnessContribution(
             "pi-native",
             "qwen",
             "qwen-native",
+            "zof",
         }
         # Builtin ACP CLI harnesses derive from the declarative catalog; a new
         # vendor CLI is one row there, not another entry in each set below.
@@ -836,6 +849,7 @@ _BUILTIN_CONTRIBUTION = HarnessContribution(
         "pi-native": "omnigent.inner.pi_native_harness",
         "qwen": "omnigent.inner.qwen_harness",
         "qwen-native": "omnigent.inner.qwen_native_harness",
+        "zof": "omnigent.inner.zof_harness",
     },
     aliases={
         **{alias: name for name, row in ACP_CLI_HARNESSES.items() for alias in row.aliases},
@@ -963,6 +977,7 @@ _BUILTIN_CONTRIBUTION = HarnessContribution(
         # stays a valid harness for YAML specs (and the credential-free
         # integration mock LLM), but is no longer offered as a UI pick.
         "pi": "Pi",
+        "zof": "Zof",
         **{name: row.label for name, row in ACP_CLI_HARNESSES.items()},
     },
     capabilities=_BUILTIN_CAPABILITIES,
@@ -1275,7 +1290,11 @@ def harness_catalog() -> list[dict[str, object]]:
     web UI can render a "set up this agent" checklist that mirrors
     ``omnigent setup``; the host reports each step's status in its readiness map.
     """
+    from omnigent.zof.copilot_client import load_settings
+
     labels = harness_labels()
+    if load_settings() is None:
+        labels.pop("zof", None)
     capabilities = harness_capabilities()
     # Lazy import for the same reason as the acp rows below: keep this registry
     # importable without pulling in the onboarding/config stack at module load.

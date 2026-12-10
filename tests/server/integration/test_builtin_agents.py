@@ -20,7 +20,9 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 
+from omnigent.db.utils import builtin_agent_id
 from omnigent.runtime.agent_cache import AgentCache
+from omnigent.server.app import _ensure_extra_builtin_agents
 from omnigent.server.routes.builtin_agents import create_builtin_agents_router
 from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
 from omnigent.stores.artifact_store.local import LocalArtifactStore
@@ -137,6 +139,40 @@ async def test_list_builtin_agents_returns_registered_templates(
     # Same degradation for skills: an unreadable spec yields an empty
     # list, not an error and not invented entries.
     assert all(a["skills"] == [] for a in body["data"])
+
+
+async def test_zof_pilot_agent_discovery_tracks_service_on_same_store(
+    agent_store: SqlAlchemyAgentStore,
+    artifact_store: LocalArtifactStore,
+    agent_cache: AgentCache,
+    agents_client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Seed the actual pilot bundle while off, then toggle the live catalog.
+    source = Path(__file__).resolve().parents[3] / "deploy/azure/agents/zof"
+    monkeypatch.setenv("OMNIGENT_BUILTIN_AGENT_DIRS", str(source))
+    monkeypatch.setenv("ZOF_TENANT_ID", "test-tenant")
+    monkeypatch.delenv("ZOF_COPILOT_URL", raising=False)
+    assert _ensure_extra_builtin_agents(agent_store, artifact_store, agent_cache) == {"zof"}
+
+    for enabled in (False, True, False):
+        if enabled:
+            monkeypatch.setenv("ZOF_COPILOT_URL", "https://copilot.example")
+        else:
+            monkeypatch.delenv("ZOF_COPILOT_URL", raising=False)
+        response = await agents_client.get("/v1/agents")
+        assert response.status_code == 200
+        body = response.json()
+        if enabled:
+            [agent] = body["data"]
+            assert agent["id"] == builtin_agent_id("zof")
+            assert agent["name"] == agent["harness"] == "zof"
+            assert agent["builtin"] and agent["description"]
+            assert "zof" not in body["suppressed_agent_names"]
+        else:
+            assert body["data"] == []
+            assert "zof" in body["suppressed_agent_names"]  # covers old picker history
+        assert agent_store.get(builtin_agent_id("zof")) is not None
 
 
 @pytest.mark.parametrize(

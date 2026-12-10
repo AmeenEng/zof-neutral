@@ -16155,6 +16155,87 @@ async def test_shared_agent_selections_are_isolated_and_revision_recovers_missed
 
 
 @pytest.mark.asyncio
+async def test_ask_zof_claude_sdk_discovery_and_dispatch_follow_the_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from omnigent.runtime.harnesses._executor_adapter import _normalize_tool_schemas
+    from tests.runner.conftest import _McpToolsListServerClient, _spec_resolver_returning, _sse
+
+    isolate_provider_resolution(monkeypatch, tmp_path / "config")
+    session_id = "conv_zof_sdk"
+    arguments = {"request": "Explain this decision", "diff": "sample change"}
+    mcp_path = f"/v1/sessions/{session_id}/mcp"
+    call = _sse(
+        {
+            "type": "response.output_item.done",
+            "item": {
+                "type": "function_call",
+                "status": "action_required",
+                "id": "item_model_output",
+                "call_id": "call_zof",
+                "name": "ask_zof",
+                "arguments": json.dumps(arguments),
+            },
+        }
+    )
+    frames: list[str] = []
+    harness = _RecoveryScriptedHarnessClient(frames)
+    manager = _RecoveryFakeProcessManager(harness)
+    gateway = _McpToolsListServerClient("ask_zof")
+    post = AsyncMock(wraps=gateway.post)
+    monkeypatch.setattr(gateway, "post", post)
+    spec = AgentSpec(
+        spec_version=1, executor=ExecutorSpec(type="omnigent", config={"harness": "claude-sdk"})
+    )
+    app = create_runner_app(
+        process_manager=manager,  # type: ignore[arg-type]
+        spec_resolver=await _spec_resolver_returning(spec),
+        server_client=gateway,  # type: ignore[arg-type]
+    )
+    async with _runner_test_client(app) as client:
+        for index, available in enumerate((None, True, False)):
+            item_id = f"item_{index}"
+            response_id = {"id": f"resp_{index}"}
+            frames[:] = [_sse({"type": "response.created", "response": response_id})]
+            if available:
+                frames.append(call)
+            frames.append(_sse({"type": "response.completed", "response": response_id}))
+            message: dict[str, Any] = {
+                "type": "message",
+                "role": "user",
+                "agent_id": "ag_sdk",
+                "content": [{"type": "input_text", "text": "Explain this decision"}],
+                "persisted_item_id": item_id,
+            }
+            if available is not None:
+                message["ask_zof_available"] = available
+            post.reset_mock()
+            response = await client.post(f"/v1/sessions/{session_id}/events", json=message)
+            assert response.status_code == 202, response.text
+            await _await_bg_turn_task(session_id)
+            assert len(harness.posted_bodies) == index + 1
+            assert manager.get_client_calls[-1][1] == "claude-sdk"
+            schemas = _normalize_tool_schemas(harness.posted_bodies[-1]["tools"])
+            discovered = [tool for tool in schemas if tool["name"] == "ask_zof"]
+            forwarded = [c for c in post.await_args_list if c.args == (mcp_path,)]
+            if available:
+                assert len(discovered) == 1
+                properties = discovered[0]["parameters"]["properties"]
+                assert set(properties) == {"request", "diff", "files"}
+                assert "@Zof, check this" in discovered[0]["description"]
+                assert len(forwarded) == 1
+                assert forwarded[0].kwargs["headers"]["X-Omnigent-Input-Item-Id"] == item_id
+                assert forwarded[0].kwargs["json"]["method"] == "tools/call"
+                assert gateway.call_tool_invocations == [("ask_zof", arguments)]
+                assert "called ask_zof" in json.dumps(harness.patched_events)
+            else:
+                assert discovered == []
+                assert forwarded == []
+
+
+@pytest.mark.asyncio
 async def test_routing_flip_rebuilds_advertised_tools_without_dropping_mcp(monkeypatch):
     """A routing change reaches the advertised tools and keeps the MCP tools.
 
