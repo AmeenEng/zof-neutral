@@ -1035,13 +1035,16 @@ def create_sessions_router(
     )
 
     from omnigent.server.zof_direct import register_direct_zof_route
+    from omnigent.server.zof_workspace_answers import register_workspace_answer_route
 
+    register_workspace_answer_route(router, conversation_store, permission_store, auth_provider)
     register_direct_zof_route(
         router,
         conversation_store=conversation_store,
         permission_store=permission_store,
         agent_store=agent_store,
         agent_cache=agent_cache,
+        auth_provider=auth_provider,
     )
 
     register_agent_routes(

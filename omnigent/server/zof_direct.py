@@ -11,8 +11,10 @@ from omnigent.entities.conversation import MessageData
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.inner.zof_harness import ZofHarness
 from omnigent.runtime.agent_cache import AgentCache
+from omnigent.server.auth import AuthProvider
 from omnigent.server.routes._sessions.helpers import _resolve_harness
 from omnigent.server.zof_turn import require_zof_turn_actor
+from omnigent.server.zof_workspace_answers import GENERIC_NOTICE, saved_text, workspace_turn
 from omnigent.stores.agent_store import AgentStore
 from omnigent.stores.conversation_store import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
@@ -52,6 +54,7 @@ def register_direct_zof_route(
     permission_store: PermissionStore | None,
     agent_store: AgentStore | None,
     agent_cache: AgentCache | None,
+    auth_provider: AuthProvider | None = None,
 ) -> None:
     @router.post("/sessions/{session_id}/zof/answer", include_in_schema=False)
     async def direct_answer(session_id: str, request: Request) -> Response:
@@ -74,6 +77,8 @@ def register_direct_zof_route(
         if harness != "zof":
             raise OmnigentError("No authorized Zof chat", code=ErrorCode.FORBIDDEN)
         inputs = await asyncio.to_thread(_visible_inputs, conversation_store, session_id, item_id)
+        source = await asyncio.to_thread(conversation_store.get_item, session_id, item_id)
+        question = saved_text(source, actor)
 
         async def send(*, message: str, context: dict[str, Any]) -> AsyncGenerator[str, None]:
             settings = load_settings()
@@ -89,6 +94,14 @@ def register_direct_zof_route(
                 raise ZofCopilotError("unavailable")
 
             await recheck()
+            if question is not None:
+                reply = await workspace_turn(
+                    request, auth_provider, session_id, actor, item_id, question, recheck
+                )
+                await recheck()
+                if reply is not None:
+                    yield reply.text
+                    return
             async with aclosing(
                 stream_chat(
                     settings,
@@ -126,5 +139,6 @@ def register_direct_zof_route(
                     await recheck()
                     yield "".join(pending)
             await recheck()
+            yield "\n\n" + GENERIC_NOTICE
 
         return await ZofHarness(send).answer(session_id, inputs)

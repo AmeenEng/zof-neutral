@@ -13,6 +13,7 @@ from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_run
 from omnigent.server.auth import LEVEL_EDIT
 from omnigent.server.zof_direct import register_direct_zof_route
 from omnigent.server.zof_turn import register_zof_turn
+from omnigent.server.zof_workspace_answers import GENERIC_NOTICE
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from omnigent.zof.copilot_client import ADVISORY_NOTICE, ZofCopilotError
@@ -127,11 +128,14 @@ async def test_direct_bridge_uses_authorized_visible_history(db_uri, monkeypatch
             s in str(wire) for s in ["injected", "other-room", "future queued", "private meta"]
         )
     if outcome == "tiny":
-        assert "".join(deltas) == "Partial" + "a" * 1000 + "\n\n" + ADVISORY_NOTICE
+        assert (
+            "".join(deltas)
+            == "Partial" + "a" * 1000 + "\n\n" + GENERIC_NOTICE + "\n\n" + ADVISORY_NOTICE
+        )
         assert 1 < checks < 16
         assert events[-1]["type"] == "response.completed"
     elif outcome == "complete":
-        assert "".join(deltas) == "PartialComplete\n\n" + ADVISORY_NOTICE
+        assert "".join(deltas) == "PartialComplete\n\n" + GENERIC_NOTICE + "\n\n" + ADVISORY_NOTICE
         assert events[-1]["type"] == "response.completed"
     else:
         assert "".join(deltas) == {"disabled": "", "buffered_failure": "Partial pending"}.get(

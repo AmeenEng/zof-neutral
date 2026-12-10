@@ -335,6 +335,7 @@ async def test_ask_zof_bound_forward_checks_current_actor_and_edit_on_release(
     from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_runner_id
     from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
     from omnigent.server.zof_turn import finish_zof_turn
+    from omnigent.server.zof_workspace_answers import GENERIC_NOTICE
     from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
     from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
     from omnigent.zof import ask_zof
@@ -532,7 +533,10 @@ async def test_ask_zof_bound_forward_checks_current_actor_and_edit_on_release(
             result = await call(grant)
             assert result.status_code == 200, result.text
             assert result.json()["result"]["content"] == [
-                {"type": "text", "text": f"example advice\n\n{ADVISORY_NOTICE}"}
+                {
+                    "type": "text",
+                    "text": f"example advice\n\n{GENERIC_NOTICE}\n\n{ADVISORY_NOTICE}",
+                }
             ]
             assert (
                 calls[0]["actor_id"] == editor and calls[0]["conversation_id"] == f"neutral:{sid}"
