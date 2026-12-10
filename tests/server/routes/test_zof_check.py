@@ -36,6 +36,7 @@ from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from tests._helpers.polling import poll_until_async
+from tests.server import test_zof_verification as evidence
 
 _REPO = "example/checkout"
 _COMMIT = "ab" * 20
@@ -240,11 +241,130 @@ async def test_authorized_check_is_recoverable_from_the_original_session(
     assert terminal["event_type"] == ZOF_VERIFICATION_EVENT
     assert terminal["resource_type"] == "zof_check" and terminal["resource_id"] == posted.id
     assert receipt["legacy_answer_item_id"] is None
+    assert "evidence_validation" not in receipt
     assert terminal["resource"] == {
-        key: value for key, value in receipt.items() if value is not None
+        **{key: value for key, value in receipt.items() if value is not None},
+        "evidence_validation": "sealed-payment-retry/2",
     }
     assert "/private/bundle" not in str(terminal)
     assert store.list_items(other.id).data == []
+
+
+@pytest.mark.parametrize(
+    "case", ["sealed", "unqualified", "unavailable", "changed-bundle", "changed-engine", "revoked"]
+)
+async def test_historical_receipt_uses_current_evidence_for_its_original_run(
+    case: str, auth_client: httpx.AsyncClient, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    items, bundle = evidence.records(1 if case == "unqualified" else 2)
+    if case == "unqualified":
+        items[-1]["output"]["requests"][0]["attempts"][-1]["result"] = 503
+        bundle["manifest"][0]["sha256"] = evidence.hashed(evidence.encoded(items))
+    bundle["bundle_sha256"] = evidence.hashed(evidence.encoded(bundle))
+
+    def read(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        if case == "unavailable":
+            assert request.url.path == evidence.PATH
+            return httpx.Response(404)
+        if case == "revoked" and request.url.path == evidence.PATH + "/artifacts/" + evidence.LOG:
+            assert grants.revoke(reader, room.id)
+        return {
+            evidence.PATH: httpx.Response(
+                200, json=evidence.run_view("passed" if case == "unqualified" else "failed")
+            ),
+            evidence.PATH + "/evidence-bundle": evidence.sealed(evidence.encoded(bundle)),
+            evidence.PATH + "/artifacts/" + evidence.ART: evidence.sealed(evidence.encoded(items)),
+            evidence.PATH + "/artifacts/" + evidence.LOG: evidence.sealed(
+                evidence.encoded(evidence.recorded_log())
+            ),
+        }[request.url.path]
+
+    monkeypatch.setattr(ZofVerificationClient, "from_env", lambda: evidence.client(read))
+    store = SqlAlchemyConversationStore(db_uri)
+    room = store.create_conversation()
+    grants = SqlAlchemyPermissionStore(db_uri)
+    reader = "reader@example.test"
+    grants.ensure_user(reader)
+    grants.grant(reader, room.id, LEVEL_READ)
+    message = MessageData(
+        role="user",
+        content=[
+            {
+                "type": "input_text",
+                "text": f"https://github.com/{evidence.REPO}/commit/{evidence.SHA}",
+            }
+        ],
+    )
+    (posted,) = store.append(
+        room.id, [NewConversationItem(type="message", response_id=room.id, data=message)]
+    )
+    key = routes_zof_check._item_key(
+        "zof-check-v1",
+        str(current_workspace_id()),
+        room.id,
+        posted.id,
+        evidence.REPO,
+        evidence.SHA,
+    )
+    result_id = routes_zof_check._item_key(key, "result")
+    answer_id = routes_zof_check._item_key(key, "answer")
+    old = routes_zof_check.PostedCheck(
+        source_item_id=posted.id,
+        repo=evidence.REPO,
+        commit=evidence.SHA,
+        run_id=evidence.RUN,
+        status="passed",
+        verification_run_id="vr_" + "C" * 26 if case == "changed-engine" else evidence.ENGINE,
+        bundle_sha256="0" * 64 if case == "changed-bundle" else bundle["bundle_sha256"],
+        order_id="historical-order",
+        ledger_charges=1,
+        ledger_entries=(LedgerEntry("historical-charge", 500, "USD"),),
+    )
+    store.append(
+        room.id,
+        [
+            routes_zof_check._marker(result_id, old),
+            NewConversationItem(
+                stable_id=answer_id,
+                response_id=result_id,
+                type="message",
+                data=MessageData(
+                    role="assistant",
+                    agent="helper",
+                    content=[{"type": "output_text", "text": "Previous result"}],
+                ),
+            ),
+        ],
+    )
+    before = store.list_items(room.id).data
+    response = await auth_client.get(
+        f"/v1/sessions/{room.id}/items/{posted.id}/zof-check",
+        headers={"X-Forwarded-Email": reader},
+    )
+    assert store.list_items(room.id).data == before
+    assert "historical-order" not in response.text and "historical-charge" not in response.text
+    if case == "revoked":
+        assert response.status_code == 404 and "charge-0" not in response.text
+        return
+    assert response.status_code == 200
+    receipt = response.json()
+    assert (
+        receipt["source_item_id"],
+        receipt["run_id"],
+        receipt["result_item_id"],
+        receipt["legacy_answer_item_id"],
+    ) == (posted.id, evidence.RUN, result_id, answer_id)
+    if case == "sealed":
+        assert receipt["status"] == "failed" and receipt["duplicate_charges"] == 1
+        assert [entry["charge_id"] for entry in receipt["ledger_entries"]] == [
+            "charge-0",
+            "charge-1",
+        ]
+    else:
+        assert receipt["status"] == "inconclusive" and receipt["reason"]
+        assert receipt["order_id"] is None and receipt["ledger_entries"] == []
+        assert receipt["ledger_charges"] is None and receipt["duplicate_charges"] is None
 
 
 @pytest.mark.parametrize("cached", [False, True], ids=["awaited", "cached"])
