@@ -403,6 +403,63 @@ describe("chatStore — send while streaming (queueing)", () => {
     });
   });
 
+  it("matches direct room input to its sender's pending bubble across editors and replay", () => {
+    const mine = "a".repeat(32);
+    const theirs = "b".repeat(32);
+    useChatStore.setState({
+      conversationId: "conv_abc",
+      blocks: [],
+      pendingUserMessages: [
+        { tempId: "local", stableId: mine, content: [{ type: "input_text", text: "Mine" }] },
+      ],
+    });
+    for (const [id, text] of [
+      [theirs, "Theirs"],
+      [theirs, "Theirs"],
+      [mine, "Mine"],
+    ] as const) {
+      handleSessionEvent({
+        type: "session_input_consumed",
+        itemType: "message",
+        itemId: id,
+        clearedPendingId: id,
+        data: { role: "user", content: [{ type: "input_text", text }] },
+      });
+      if (id === theirs) expect(useChatStore.getState().pendingUserMessages).toHaveLength(1);
+    }
+    expect(useChatStore.getState().pendingUserMessages).toEqual([]);
+    expect(useChatStore.getState().blocks.map((block) => block.ctx.itemId)).toEqual([theirs, mine]);
+  });
+
+  it.each([false, true])(
+    "settles only the direct Zof send (native turn running=%s)",
+    async (running) => {
+      const activeResponse = running
+        ? { responseId: "codex-turn", state: "streaming" as const, error: null }
+        : null;
+      useChatStore.setState({
+        conversationId: "conv_abc",
+        abortController: new AbortController(),
+        status: running ? "streaming" : "idle",
+        sessionStatus: running ? "running" : "idle",
+        activeResponse,
+      });
+      fetchMock.mockImplementation((input, init) => {
+        if (String(input).endsWith("/v1/sessions/conv_abc/events")) {
+          const body = JSON.parse(String(init?.body));
+          return mockResponse({ queued: false, answered_by: "zof", item_id: body.data.stable_id });
+        }
+        return defaultFetchHandler(input, init);
+      });
+      await useChatStore.getState().send("@Zof explain the retry", "agent_xyz");
+      expect(useChatStore.getState()).toMatchObject({
+        status: running ? "streaming" : "idle",
+        sessionStatus: running ? "running" : "idle",
+        activeResponse,
+      });
+    },
+  );
+
   it("removes only the queued pending entry when policy denies a send during an in-flight response", async () => {
     useChatStore.setState({
       conversationId: "conv_abc",

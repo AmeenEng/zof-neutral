@@ -953,8 +953,13 @@ function renderItem(
         <div
           key={key}
           data-testid="assistant-text-section"
+          role={item.speaker ? "group" : undefined}
+          aria-label={item.speaker ? `Reply from ${item.speaker}` : undefined}
           className={cn("min-w-0", followsText && "mt-2")}
         >
+          {item.speaker && (
+            <div className="mb-1 text-xs font-semibold text-muted-foreground">{item.speaker}</div>
+          )}
           <FilePathAwareMessageResponse
             className="chat-markdown text-message"
             allowWorkspaceImages

@@ -75,6 +75,34 @@ describe("BlockStream — response_start", () => {
 });
 
 describe("BlockStream — block ctx carries response_id and item_id", () => {
+  it("keeps the native stream open when a direct Zof reply arrives between its deltas", () => {
+    const responseId = "codex-turn";
+    const directId = "zof_speaker_" + "b".repeat(32);
+    const blocks = reduce([
+      { type: "response_created", response: makeResponse({ responseId }) },
+      { type: "text_delta", delta: "The checkout " },
+      {
+        type: "message_done",
+        speaker: "Zof",
+        itemId: "zof-answer",
+        responseId: directId,
+        content: [{ type: "output_text", text: "Verification is separate." }],
+      },
+      { type: "text_delta", delta: "receipt is ready." },
+      {
+        type: "message_done",
+        speaker: "Codex",
+        itemId: "codex-answer",
+        responseId,
+        content: [{ type: "output_text", text: "The checkout receipt is ready." }],
+      },
+    ]);
+    expect(blocks.filter((b) => b.type === "text_done")).toMatchObject([
+      { ctx: { responseId: directId }, fullText: "Verification is separate.", speaker: "Zof" },
+      { ctx: { responseId }, fullText: "The checkout receipt is ready.", speaker: "Codex" },
+    ]);
+  });
+
   it("does not adopt lifecycle notice ids as the parent stream identity", () => {
     const blocks = reduce([
       {

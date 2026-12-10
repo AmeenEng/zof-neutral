@@ -894,6 +894,7 @@ def register_core_routes(
         user_id: str | None,
         *,
         browser_input: bool,
+        harness: str | None = None,
         first: bool = True,
     ) -> None:
         """Save a checked first input; a create runs this under its undo guard."""
@@ -931,17 +932,40 @@ def register_core_routes(
                     }
                 }
             )
+        from omnigent.server.startup_inputs import initial_input_id
+        from omnigent.server.zof_speaker import direct_question
+
+        human_input = (
+            browser_input
+            and await browser_chat_actor(
+                request, user_id, event, auth_provider, conversation_store, session_id
+            )
+            is not None
+        )
+        if (
+            human_input
+            and direct_question(event, harness) is not None
+            and startup.dispatch is not None
+        ):
+            # A direct reply can use the usual authenticated event route before
+            # the coding host is ready. Keep the create's durable first-input ID.
+            if first:
+                event = event.model_copy(
+                    update={"data": {**event.data, "stable_id": initial_input_id(session_id)}}
+                )
+            ack = await startup.dispatch(request, session_id, event)
+            if ack.get("denied"):
+                raise OmnigentError(
+                    str(ack.get("reason", "Input denied")), code=ErrorCode.FORBIDDEN
+                )
+            return
         await startup.enqueue(
             session_id,
             event,
             user_id=user_id,
             headers=request.headers,
             first=first,
-            zof_human_input=browser_input
-            and await browser_chat_actor(
-                request, user_id, event, auth_provider, conversation_store, session_id
-            )
-            is not None,
+            zof_human_input=human_input,
         )
         if not first:
             await startup.deliver_pending(request.app, session_id)
@@ -2315,7 +2339,12 @@ def register_core_routes(
                         host_registry=getattr(request.app.state, "host_registry", None),
                     )
                 await _accept_initial_input(
-                    request, resp.id, body.initial_input, user_id, browser_input=browser_input
+                    request,
+                    resp.id,
+                    body.initial_input,
+                    user_id,
+                    browser_input=browser_input,
+                    harness=resp.harness,
                 )
                 if (
                     role_session is None
@@ -2904,6 +2933,7 @@ def register_core_routes(
                     parsed_metadata.initial_input,
                     user_id,
                     browser_input=parsed_metadata.parent_session_id is None,
+                    harness=spec_harness(spec),
                 )
             _announce_session_added(user_id, result.session_id)
             # Managed bundle create: provision a sandbox host for the

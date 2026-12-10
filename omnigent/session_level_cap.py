@@ -11,12 +11,14 @@ FORWARDED_INPUT_CAP_LABEL = "omnigent.factory_forwarded_caps"
 # Set while a native continuation moves the session, so its queue types no capped input.
 FORWARDED_INPUTS_CLOSED_LABEL = "omnigent.factory_inputs_closed"
 ZOF_TURNS_LABEL = "omnigent.zof_human_turns"
+ZOF_SPEAKER_CLAIM = "omnigent.zof_speaker_claim"
 
 
 def is_zof_turn_label(key: str) -> bool:
-    """Recognize the reserved grant key, including case, accent and padding variants."""
+    """Recognize reserved Zof turn keys, including case, accent and padding variants."""
     folded = unicodedata.normalize("NFKD", key).casefold().rstrip(" ")
-    return "".join(char for char in folded if not unicodedata.combining(char)) == ZOF_TURNS_LABEL
+    key = "".join(char for char in folded if not unicodedata.combining(char))
+    return key in (ZOF_TURNS_LABEL, ZOF_SPEAKER_CLAIM)
 
 
 def reject_level_cap_labels(keys: Iterable[str]) -> None:

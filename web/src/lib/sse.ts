@@ -11,6 +11,7 @@ import { parseNativePermissionDelivery } from "./nativePermissionDelivery";
 
 import {
   assistantMessagePhase,
+  replySpeaker,
   terminalCommandSubmission,
   workspaceAnswerReference,
 } from "./conversationItems";
@@ -1305,8 +1306,10 @@ function parseOutputItem(data: Record<string, unknown>): StreamEvent | null {
     if (rec.is_meta === true) return null;
     const content = rec.content;
     const phase = assistantMessagePhase(rec.phase);
+    const speaker = replySpeaker(rec);
     return {
       type: "message_done",
+      ...(speaker && { speaker }),
       content: Array.isArray(content) ? (content as Record<string, unknown>[]) : [],
       itemId,
       responseId,

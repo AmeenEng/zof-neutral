@@ -1,5 +1,9 @@
 import type { ApprovalSendFailure } from "./approvalSendFailure";
-import type { AssistantMessagePhase, TerminalCommandSubmission } from "./conversationItems";
+import type {
+  AssistantMessagePhase,
+  ReplySpeaker,
+  TerminalCommandSubmission,
+} from "./conversationItems";
 import type { NativePermissionDelivery } from "./nativePermissionDelivery";
 // Mirrors sdks/python-client/omnigent_client/_blocks.py.
 //
@@ -405,6 +409,7 @@ export interface TextDone {
   ctx: BlockContext;
   fullText: string;
   hasCodeBlocks: boolean;
+  speaker?: ReplySpeaker;
   /** True when this persisted assistant text came from an interrupted turn. */
   interrupted?: boolean;
   /** Harness label for the message, when the harness reports one (Codex). */

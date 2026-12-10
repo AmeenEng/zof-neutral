@@ -67,6 +67,8 @@ export interface PostEventResponse {
    * interrupt / approval events, which are not persisted as items.
    */
   itemId?: string;
+  /** A direct room reply completed without starting a native agent turn. */
+  answeredBy?: "zof";
   /** True when a policy denied the input. The server published the
    *  denial text via SSE but did not start a turn or persist the
    *  user message, so no `session.input.consumed` will follow. */
@@ -548,6 +550,7 @@ export async function apiErrorFromResponse(res: Response): Promise<ApiError> {
 
 function postEventResponseFromWire(wire: {
   queued: boolean;
+  answered_by?: unknown;
   item_id?: string;
   denied?: boolean;
   rejected?: boolean;
@@ -559,6 +562,7 @@ function postEventResponseFromWire(wire: {
 }): PostEventResponse {
   return {
     queued: wire.queued,
+    ...(wire.answered_by === "zof" && { answeredBy: "zof" }),
     itemId: wire.item_id,
     denied: wire.denied,
     rejected: wire.rejected,

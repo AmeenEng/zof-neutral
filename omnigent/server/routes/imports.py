@@ -43,6 +43,7 @@ from omnigent.stores.host_store import HostStore
 from omnigent.stores.permission_store import PermissionStore
 from omnigent.stores.project_store import ProjectStore
 from omnigent.tools.browser_agent_tools import browser_agent_tools_creation_labels
+from omnigent.zof import reject_direct_response_id
 
 _logger = logging.getLogger(__name__)
 
@@ -72,6 +73,7 @@ class ImportItemInput(BaseModel):
 
     def to_item(self) -> NewConversationItem:
         """Validate the type-specific payload and return a new item entity."""
+        reject_direct_response_id(self.response_id)
         try:
             data = parse_item_data(self.type, self.data)
             return NewConversationItem(type=self.type, response_id=self.response_id, data=data)

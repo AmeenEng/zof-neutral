@@ -223,11 +223,9 @@ async def workspace_turn(
         return WorkspaceReply(NO_ACCESS)
 
 
-async def publish_workspace_reference(
-    store: ConversationStore, room: str, source: str, ref: str
-) -> None:
+def workspace_reference_item(room: str, source: str, ref: str) -> NewConversationItem:
     stable = hashlib.sha256(f"zof-workspace-answer:{room}:{source}".encode()).hexdigest()[:32]
-    marker = NewConversationItem(
+    return NewConversationItem(
         type="resource_event",
         stable_id=stable,
         response_id=f"zof_{stable}",
@@ -238,6 +236,12 @@ async def publish_workspace_reference(
             resource={"ref": ref},
         ),
     )
+
+
+async def publish_workspace_reference(
+    store: ConversationStore, room: str, source: str, ref: str
+) -> None:
+    marker = workspace_reference_item(room, source, ref)
     recorded = (await asyncio.to_thread(store.append, room, [marker]))[0]
     if not recorded.deduplicated:
         event = OutputItemDoneEvent(type="response.output_item.done", item=recorded.to_api_dict())

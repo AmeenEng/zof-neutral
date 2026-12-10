@@ -2002,11 +2002,15 @@ def register_events_routes(
                     "Run omni setup on the host to sign in or out, then retry.",
                     code=ErrorCode.INVALID_INPUT,
                 )
+        from omnigent.server.zof_speaker import answer_as_zof, direct_question
+
+        addressed_question = direct_question(body, native_harness) if zof_human_actor else None
         if (
             (
                 body.type == _RETRY_SESSION_TYPE
                 or (body.type == "message" and body.data.get("role", "user") == "user")
             )
+            and addressed_question is None
             and _codex_side_chat_thread_id(conv) is not None
             and is_side_chat_child(conv.labels)
         ):
@@ -2050,6 +2054,7 @@ def register_events_routes(
         may_wait_for_startup = (
             not isinstance(request, (StartupInputContext, _RunnerEventContext))
             and startup is not None
+            and addressed_question is None
             and (
                 (body.type == "message" and body.data.get("role") == "user")
                 or (body.type == _SLASH_COMMAND_TYPE and body.data.get("kind") == "skill")
@@ -2288,6 +2293,25 @@ def register_events_routes(
             # persist or relay to the harness (which rejects
             # ``function_call`` as an unknown inbound event type).
             return {"verdict": "allow"}
+
+        if (
+            addressed_question is not None
+            and zof_human_actor
+            and isinstance(request, (Request, StartupInputContext))
+        ):
+            if human_input:
+                await _end_run_pull_request_turn(request.app, session_id, conv.labels)
+            return await answer_as_zof(
+                request,
+                body,
+                addressed_question,
+                zof_human_actor,
+                conv,
+                conversation_store,
+                permission_store,
+                auth_provider,
+                agent_store,
+            )
 
         async def _wake_bound_runner_for_control(
             wake_conv: Any,

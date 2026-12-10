@@ -380,6 +380,7 @@ from omnigent.util.session_lifecycle import (
     title_without_closed_marker,
 )
 from omnigent.version import VERSION
+from omnigent.zof import reject_direct_response_id
 
 if TYPE_CHECKING:
     from concurrent.futures import Future
@@ -3837,6 +3838,7 @@ def _parse_external_assistant_message(
             "external_assistant_message data.response_id must be a non-empty string",
             code=ErrorCode.INVALID_INPUT,
         )
+    reject_direct_response_id(response_id)
     if len(response_id.strip()) > _EXTERNAL_RESPONSE_ID_MAX_LEN:
         raise OmnigentError(
             "external_assistant_message data.response_id must be at most "
@@ -3938,6 +3940,7 @@ def _parse_external_conversation_item(
             "external_conversation_item data.response_id must be a non-empty string",
             code=ErrorCode.INVALID_INPUT,
         )
+    reject_direct_response_id(response_id)
     if len(response_id.strip()) > _EXTERNAL_RESPONSE_ID_MAX_LEN:
         raise OmnigentError(
             "external_conversation_item data.response_id must be at most "

@@ -68,6 +68,25 @@ export interface MessageItem extends BaseItem {
   phase?: string;
 }
 
+/** Speaker names shown on individual replies in a shared Codex room. */
+export type ReplySpeaker = "Codex" | "Zof";
+
+export function replySpeaker(item: {
+  role?: unknown;
+  model?: unknown;
+  response_id?: unknown;
+}): ReplySpeaker | undefined {
+  if (item.role !== "assistant") return undefined;
+  if (item.model === "codex-native-ui") return "Codex";
+  if (
+    item.model === "zof" &&
+    typeof item.response_id === "string" &&
+    /^zof_speaker_[0-9a-f]{32}$/.test(item.response_id)
+  )
+    return "Zof";
+  return undefined;
+}
+
 /** Codex `MessagePhase`: progress narration vs. (partial or final) answer text. */
 export type AssistantMessagePhase = "commentary" | "partial_answer" | "final_answer";
 

@@ -36,7 +36,7 @@ import {
   isSessionScopedDecision,
   routingExtras,
 } from "./routingDecision";
-import type { AssistantMessagePhase } from "./conversationItems";
+import type { AssistantMessagePhase, ReplySpeaker } from "./conversationItems";
 import { isSystemUserContent } from "./systemMessage";
 import { readTaskActivity, repeatsTaskMarker } from "./taskActivity";
 import type { AgyPermission, CodexPersistMode, FileEditRequest, RememberScope } from "./types";
@@ -74,6 +74,7 @@ export interface RelatedRenderError extends RenderErrorDetails {
 export type RenderItem =
   | {
       kind: "text";
+      speaker?: ReplySpeaker;
       itemId: string | null;
       text: string;
       final: boolean;
@@ -1082,6 +1083,7 @@ function walkBubbles(
     // A question/plan card is the user's own answer point, so it takes a
     // bubble of its own even under the turn's response id.
     const groupOpenedOnUserInput = isUserInputElicitationBlock(b);
+    const directReply = b.type === "text_done" && b.speaker === "Zof";
     while (i < blocks.length) {
       const cur = blocks[i]!;
       // Break on boundaries that start a new top-level bubble. Include
@@ -1097,6 +1099,8 @@ function walkBubbles(
         cur.type === "routing_decision" ||
         cur.type === "private_workspace_answer"
       )
+        break;
+      if (i > groupStart && (directReply || (cur.type === "text_done" && cur.speaker === "Zof")))
         break;
       if (isNonRenderingBlock(cur)) {
         i += 1;
@@ -1971,6 +1975,7 @@ function textItem(run: AnyBlock[], ordinal: number): RenderItem {
         ...streamed,
         ...(b.previewInterrupted ? { previewInterrupted: true } : {}),
         ...(b.phase !== undefined ? { phase: b.phase } : {}),
+        ...(b.speaker && { speaker: b.speaker }),
       };
     }
   }

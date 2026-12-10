@@ -15,6 +15,7 @@ from typing import Any, Literal
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from starlette.datastructures import Headers
+from starlette.requests import Request
 
 from omnigent.db.account_authority import account_authority_scope, account_generation
 from omnigent.db.db_models import current_workspace_id, workspace_scope
@@ -274,7 +275,8 @@ class StartupInputContext:
 
 
 StartupDispatch = Callable[
-    [StartupInputContext, str, SessionEventInput], Coroutine[Any, Any, dict[str, bool | str]]
+    [Request | StartupInputContext, str, SessionEventInput],
+    Coroutine[Any, Any, dict[str, bool | str]],
 ]
 
 
