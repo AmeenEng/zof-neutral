@@ -153,7 +153,15 @@ function StandaloneBrandLogo({
 }) {
   const [failed, setFailed] = useState(false);
   if (failed) return <FallbackLogo className={className} variant={variant} />;
-  return <img src={path} className={className} alt={appName} onError={() => setFailed(true)} />;
+  return (
+    <img
+      src={path}
+      className={className}
+      alt={appName}
+      data-zof-logo={appName === "Zof" ? variant : undefined}
+      onError={() => setFailed(true)}
+    />
+  );
 }
 
 /**

@@ -1550,11 +1550,11 @@ describe("TerminalSession", () => {
     const { session } = makeSession();
     const { term } = session as unknown as { term: Terminal };
     expect(term.options.theme).toEqual(terminalTheme(false));
-    // The default palette's dark colors, which differ from the fixed ones.
+    // Use the active palette's terminal colors when supplied.
     const colors = terminalSurfaceColors(true);
     session.setTheme(true, colors);
     expect(term.options.theme).toMatchObject({
-      background: "#0e0b19",
+      background: colors.background,
       selectionForeground: colors.selectionForeground,
     });
     session.setTheme(true);

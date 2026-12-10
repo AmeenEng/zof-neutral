@@ -22,15 +22,7 @@ export interface CustomTheme {
   translucentSidebar: boolean;
 }
 
-export const DEFAULT_CUSTOM_THEME: CustomTheme = {
-  basePalette: "omni",
-  accent: "#df3c85",
-  darkAccent: "#df3c85",
-  tint: "#ffffff",
-  darkTint: "#0e0b19",
-  contrast: 50,
-  translucentSidebar: false,
-};
+export const DEFAULT_CUSTOM_THEME = createCustomThemeFromPalette(PALETTES[0]);
 
 interface Rgb {
   r: number;

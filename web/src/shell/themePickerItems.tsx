@@ -1,5 +1,5 @@
 // Rows of the "Select theme" picker: the current theme, the Appearance page,
-// Omnigent Default, then the other palettes and Custom.
+// Zof Mono, then the other palettes and Custom.
 
 import { ContrastIcon } from "lucide-react";
 
@@ -35,7 +35,7 @@ export function modeItemId(mode: ThemeMode): string {
   return `appearance:${mode}`;
 }
 
-const DEFAULT_THEME_LABEL = "Omnigent Default";
+const DEFAULT_THEME_LABEL = PALETTES[0].label;
 const CUSTOM_LABEL = "Custom";
 
 export interface ThemePickerContext {
@@ -115,7 +115,7 @@ export function themePageItems(context: ThemePickerContext): QuickPickItem<Theme
     items.push({
       id: DEFAULT_THEME_ITEM_ID,
       label: DEFAULT_THEME_LABEL,
-      keywords: ["default", "reset", "omnigent", "pink"],
+      keywords: ["default", "reset", "zof", "mono"],
       icon: chip(DEFAULT_PALETTE, context),
       rememberInHistory: false,
       value: { kind: "palette", selection: DEFAULT_PALETTE },

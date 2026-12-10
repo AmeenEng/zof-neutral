@@ -160,6 +160,9 @@ function RootApp({ initialInfo }: { initialInfo: ServerInfo | "loading" }) {
     }
     link.removeAttribute("type");
     link.href = withBasePath(faviconUrl);
+    if (info.branding?.app_name !== "Zof") {
+      document.querySelector('link[rel="icon"][media="(prefers-color-scheme: dark)"]')?.remove();
+    }
   }, [info]);
   return (
     <CapabilitiesProvider info={info}>

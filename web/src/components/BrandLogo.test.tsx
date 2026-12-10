@@ -82,6 +82,14 @@ describe("BrandLogo", () => {
       "/v1/branding/logo/standalone",
     );
     expect(authenticatedFetch).not.toHaveBeenCalled();
+    expect(screen.getByRole("img")).not.toHaveAttribute("data-zof-logo");
+  });
+
+  it("uses the dark Zof wordmark only for the configured pilot brand", () => {
+    getOmnigentHostConfig.mockReturnValue({ fetcher: undefined });
+    const info = serverInfo("/v1/branding/logo/main");
+    render(logoTree({ ...info, branding: { ...info.branding!, app_name: "Zof" } }));
+    expect(screen.getByRole("img", { name: "Zof" })).toHaveAttribute("data-zof-logo", "eyes");
   });
 
   it("falls back to Otto when a standalone image fails to load", () => {
