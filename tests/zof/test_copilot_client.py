@@ -309,3 +309,109 @@ async def test_deadline_does_not_cancel_consumer_or_restart_per_delta(serve, mon
     with pytest.raises(copilot.ZofCopilotError) as caught:
         await anext(stream)
     assert caught.value.kind == "unavailable"
+
+
+async def test_copilot_requests_are_untraced_but_stream_consumer_is_traced(monkeypatch):
+    instrumentation = pytest.importorskip("opentelemetry.instrumentation.httpx")
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    requests = []
+
+    async def local_send(_transport, request):
+        requests.append(request)
+        if request.url.path == "/api/v1/chat":
+            return httpx.Response(
+                200,
+                headers=SSE,
+                content='event: token\ndata: {"text":"ok"}\n\nevent: done\ndata: {}\n\n',
+            )
+        return httpx.Response(200, json={"content": "ok"})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", local_send)
+    monkeypatch.setenv(
+        "OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_CLIENT_REQUEST",
+        "x-zof-service-token,x-zof-actor-id",
+    )
+    instrumentor = instrumentation.HTTPXClientInstrumentor()
+    instrumentor.instrument(tracer_provider=provider)
+    try:
+        assert await copilot.chat_sync(SETTINGS, **TURN) == "ok"
+        async for delta in copilot.stream_chat(SETTINGS, **TURN):
+            assert delta == "ok"
+            async with httpx.AsyncClient(trust_env=False) as caller:
+                await caller.get(
+                    "https://example.test/control", headers={"x-zof-actor-id": "control"}
+                )
+    finally:
+        instrumentor.uninstrument()
+
+    assert [request.url.path for request in requests] == [
+        "/api/v1/chat/sync",
+        "/api/v1/chat",
+        "/control",
+    ]
+    assert ["traceparent" in request.headers for request in requests] == [False, False, True]
+    [control] = exporter.get_finished_spans()
+    assert control.attributes is not None
+    assert control.attributes["http.request.header.x_zof_actor_id"] == ("control",)
+    assert SETTINGS.service_token not in str(control.attributes)
+    assert TURN["actor_id"] not in str(control.attributes)
+
+
+@pytest.mark.parametrize("mode", ["sync", "503", "stream"])
+async def test_response_limit_stops_before_reading_another_chunk(serve, monkeypatch, mode):
+    monkeypatch.setattr(copilot, "MAX_RESPONSE_BYTES", 128, raising=False)
+    first = b'event: token\ndata: {"text":"ok"}\n\n' if mode == "stream" else b'{"content":"'
+    second = b"event: tool_call_result\ndata: " if mode == "stream" else b""
+    consumed = []
+
+    async def chunks():
+        yield first
+        consumed.append("second")
+        # An ignored SSE event can be oversized before it even has a full data line.
+        yield second + b"x" * (128 - len(first) - len(second) + 1)
+        pytest.fail("read past the response limit")
+
+    response = httpx.Response(503 if mode == "503" else 200, headers=SSE, content=chunks())
+    serve(lambda request: response)
+    with pytest.raises(copilot.ZofCopilotError) as caught:
+        if mode == "stream":
+            stream = copilot.stream_chat(SETTINGS, **TURN)
+            assert await anext(stream) == "ok"
+            await anext(stream)
+        else:
+            await copilot.chat_sync(SETTINGS, **TURN)
+    assert caught.value.kind == "unavailable" and str(caught.value) == UNAVAILABLE
+    assert consumed == ["second"] and response.is_closed
+
+
+@pytest.mark.parametrize("headers", [{"content-encoding": "gzip"}, {"content-length": "129"}])
+async def test_response_headers_can_refuse_before_the_body(serve, monkeypatch, headers):
+    monkeypatch.setattr(copilot, "MAX_RESPONSE_BYTES", 128, raising=False)
+
+    async def chunks():
+        pytest.fail("read a refused body")
+        yield b""
+
+    response = httpx.Response(200, headers=headers, content=chunks())
+
+    def local_send(request):
+        assert request.headers["accept-encoding"] == "identity"
+        return response
+
+    serve(local_send)
+    with pytest.raises(copilot.ZofCopilotError) as caught:
+        await copilot.chat_sync(SETTINGS, **TURN)
+    assert caught.value.kind == "unavailable" and response.is_closed
+
+
+async def test_complete_response_at_limit(serve, monkeypatch):
+    payload = b'{"content":"ok"}'
+    monkeypatch.setattr(copilot, "MAX_RESPONSE_BYTES", len(payload), raising=False)
+    serve(lambda request: httpx.Response(200, content=payload))
+    assert await copilot.chat_sync(SETTINGS, **TURN) == "ok"

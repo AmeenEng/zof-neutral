@@ -3,7 +3,13 @@
 import asyncio
 import os
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import AsyncExitStack, aclosing, asynccontextmanager
+from contextlib import (
+    AbstractContextManager,
+    AsyncExitStack,
+    aclosing,
+    asynccontextmanager,
+    nullcontext,
+)
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import unquote
@@ -13,6 +19,7 @@ import httpx
 from httpx_sse import EventSource
 
 MAX_MESSAGE_CHARS = 8000
+MAX_RESPONSE_BYTES = 1024 * 1024
 TURN_TIMEOUT_S = 45.0
 ADVISORY_NOTICE = "_Zof Copilot answer: advisory, not a recorded test verdict._"
 
@@ -92,6 +99,29 @@ def _endpoint(settings: ZofCopilotSettings, *, stream: bool) -> httpx.URL:
     return url.copy_with(raw_path=url.raw_path.rstrip(b"/") + suffix.encode("ascii"))
 
 
+def _untraced_send() -> AbstractContextManager[None]:
+    try:
+        from opentelemetry.instrumentation.utils import suppress_http_instrumentation
+    except ImportError:
+        return nullcontext()
+    return suppress_http_instrumentation()
+
+
+async def _bounded_content(response: httpx.Response) -> AsyncGenerator[bytes, None]:
+    # Identity transfer bounds decoded bytes before HTTPX or the SSE parser can expand them.
+    if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
+        raise ZofCopilotError("unavailable")
+    remaining = MAX_RESPONSE_BYTES
+    length = response.headers.get("content-length", "")
+    if length.isdigit() and int(length) > remaining:
+        raise ZofCopilotError("unavailable")
+    async for chunk in response.aiter_bytes():
+        remaining -= len(chunk)
+        if remaining < 0:
+            raise ZofCopilotError("unavailable")
+        yield chunk
+
+
 @asynccontextmanager
 async def _response(
     settings: ZofCopilotSettings,
@@ -105,6 +135,7 @@ async def _response(
     endpoint = _endpoint(settings, stream=stream)
     headers = {
         "accept": "text/event-stream" if stream else "application/json",
+        "accept-encoding": "identity",
         "x-zof-service-token": settings.service_token,
         "x-zof-tenant-id": settings.tenant_id,
         "x-zof-actor-id": actor_id,
@@ -120,18 +151,27 @@ async def _response(
             httpx.AsyncClient(
                 timeout=TURN_TIMEOUT_S, trust_env=False, follow_redirects=False
             ) as client,
-            client.stream("POST", endpoint, headers=headers, json=body) as response,
+            AsyncExitStack() as stack,
         ):
+            with _untraced_send():
+                response = await stack.enter_async_context(
+                    client.stream("POST", endpoint, headers=headers, json=body)
+                )
             if response.status_code == 401:
                 raise ZofCopilotError("unauthorized")
-            if response.status_code == 503:
-                await response.aread()
-                details = response.json()
+            if not response.is_success and response.status_code != 503:
+                raise ZofCopilotError("unavailable")
+            content = await stack.enter_async_context(aclosing(_bounded_content(response)))
+            bounded = httpx.Response(
+                response.status_code, headers=response.headers, content=content
+            )
+            if bounded.status_code == 503:
+                await bounded.aread()
+                details = bounded.json()
                 if isinstance(details, dict) and details.get("code") == "not_configured":
                     raise ZofCopilotError("not_configured")
-            if not response.is_success:
                 raise ZofCopilotError("unavailable")
-            yield response
+            yield bounded
     except (httpx.HTTPError, ValueError):
         # Transport and response errors may contain headers or private provider details.
         raise ZofCopilotError("unavailable") from None
