@@ -253,6 +253,26 @@ const savedMarker = {
   resource: { status: "passed", reason: "Forged marker verdict" },
 };
 
+it("reads pending and terminal receipt references from live events and saved history", () => {
+  const pending = { ...savedMarker, id: "pending-item", resource: { terminal: false } };
+  const terminal = { ...savedMarker, resource: { terminal: true } };
+  const update = { type: "zof_check_updated", sourceItemId: savedMarker.resource_id };
+  expect(parseEvent("response.output_item.done", { item: pending })).toEqual(update);
+  expect(parseEvent("response.output_item.done", { item: terminal })).toEqual({
+    ...update,
+    resultItemId: terminal.id,
+  });
+  const blocks = itemsToBlocks([pending, terminal]);
+  expect(blocks).toMatchObject([
+    {
+      type: "zof_receipt",
+      sourceItemId: savedMarker.resource_id,
+      ctx: { itemId: terminal.id },
+    },
+  ]);
+  expect(blocks[0]).not.toHaveProperty("receipt");
+});
+
 function renderCheckedTranscript(blocks: AnyBlock[], configured = true) {
   const client = new QueryClient();
   clients.push(client);

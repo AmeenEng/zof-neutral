@@ -234,7 +234,10 @@ export function zofCheckMarker(
   const resource = item.resource;
   const status =
     resource && typeof resource === "object" && "status" in resource ? resource.status : undefined;
-  const terminal = status === "passed" || status === "failed" || status === "inconclusive";
+  const terminal =
+    resource && typeof resource === "object" && "terminal" in resource
+      ? resource.terminal === true
+      : status === "passed" || status === "failed" || status === "inconclusive";
   return {
     sourceItemId: item.resource_id,
     ...(terminal && typeof item.id === "string" && item.id ? { resultItemId: item.id } : {}),
