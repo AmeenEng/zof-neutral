@@ -840,6 +840,15 @@ const SCENARIOS: readonly SettingsAuditScenario[] = [
   }),
   {
     section: "integrations",
+    scenario: "web › Zof workspace sign-in awaiting setup",
+    info: { enabled_connections: ["zof"] },
+    routes: [{ url: "/v1/connections/zof/status", body: { enabled: false, connected: false } }],
+    ready: ["Open Zof Console"],
+    hides: { "github-connection": NO_CONNECTIONS, "databricks-connection": NO_CONNECTIONS },
+    states: { "zof-workspace-connection": ["awaiting setup"] },
+  },
+  {
+    section: "integrations",
     scenario: "web › awaiting Zof Console approval",
     info: { enabled_connections: ["zof", "mcp"] },
     hides: { "github-connection": NO_CONNECTIONS, "databricks-connection": NO_CONNECTIONS },

@@ -2375,6 +2375,10 @@ describe("SettingsPage", () => {
     expect(screen.getByRole("heading", { name: "Integrations" })).toBeInTheDocument();
     expect(screen.getByText("Zof workspace")).toBeInTheDocument();
     expect(screen.getByText(/an administrator must enable workspace sign-in/i)).toBeInTheDocument();
+    const consoleLink = screen.getByRole("link", { name: "Open Zof Console" });
+    expect(consoleLink).toHaveAttribute("href", "https://console.zof.ai/");
+    expect(consoleLink).toHaveAttribute("target", "_blank");
+    expect(consoleLink).toHaveAttribute("rel", "noopener noreferrer");
     expect(screen.queryByRole("button", { name: "Connect Zof workspace" })).toBeNull();
     expect(
       mocks.authenticatedFetch.mock.calls.some(([url]) => String(url).includes("/connections/zof")),

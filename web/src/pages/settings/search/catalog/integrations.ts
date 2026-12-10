@@ -57,7 +57,7 @@ export const ZOF_CONNECTION_ENTRY = settingsEntry({
   },
   presence: {
     connect: { states: ["not connected"] },
-    approve: { states: ["awaiting approval"] },
+    approve: { states: ["awaiting setup", "awaiting approval"] },
     disconnect: { states: ["connected", "connection changed"] },
     retry: { states: ["unavailable", "connection changed"] },
   },

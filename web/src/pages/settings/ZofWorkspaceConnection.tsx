@@ -26,6 +26,33 @@ function currentViewer() {
   return viewer.kind === "signedIn" ? viewer.userId : null;
 }
 
+function OpenZofConsole({ href }: { href: string }) {
+  return (
+    <Button size="sm" asChild>
+      <a
+        {...settingsControlProps(entry, "approve")}
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        {entry.parts.approve}
+      </a>
+    </Button>
+  );
+}
+
+function WorkspaceSetup() {
+  return (
+    <>
+      <p role="status" className="text-sm text-muted-foreground">
+        You can sign in to Zof Console now. An administrator must enable workspace sign-in to link
+        your account here.
+      </p>
+      <OpenZofConsole href="https://console.zof.ai/" />
+    </>
+  );
+}
+
 export function ZofWorkspaceConnection({ configured = true }: { configured?: boolean }) {
   const viewer = useSyncExternalStore(subscribeIdentity, currentViewer);
   useEffect(() => {
@@ -36,9 +63,7 @@ export function ZofWorkspaceConnection({ configured = true }: { configured?: boo
     <SettingsItem entry={entry} className="flex flex-col items-start gap-3">
       <SettingsEntryLabel entry={entry} labelClassName="text-sm" />
       {!configured ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          An administrator must enable workspace sign-in before you can connect to Zof Console.
-        </p>
+        <WorkspaceSetup />
       ) : viewer ? (
         <WorkspaceControls key={JSON.stringify([server, viewer])} />
       ) : (
@@ -159,16 +184,7 @@ function WorkspaceControls() {
           Enter <code className="font-semibold">{view.approval.userCode}</code> in Zof Console to
           approve this connection.
         </p>
-        <Button size="sm" asChild>
-          <a
-            {...settingsControlProps(entry, "approve")}
-            href={view.approval.verificationUri}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {entry.parts.approve}
-          </a>
-        </Button>
+        <OpenZofConsole href={view.approval.verificationUri} />
       </>
     );
   if (view.kind === "connected")
@@ -212,15 +228,14 @@ function WorkspaceControls() {
         {action("retry", "status")}
       </>
     );
+  if (view.kind === "disabled") return <WorkspaceSetup />;
   return (
     <p role="status" className="text-sm text-muted-foreground">
-      {view.kind === "disabled"
-        ? "Zof workspace connections are disabled on this server."
-        : view.kind === "disconnect"
-          ? "Disconnecting…"
-          : view.kind === "start"
-            ? "Requesting approval…"
-            : "Checking connection…"}
+      {view.kind === "disconnect"
+        ? "Disconnecting…"
+        : view.kind === "start"
+          ? "Requesting approval…"
+          : "Checking connection…"}
     </p>
   );
 }
