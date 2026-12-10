@@ -27,6 +27,8 @@ export interface AnimatedOmnigentPanelProps {
   autoHeight?: boolean;
   /** Center the logo in the panel instead of pinning it near the top. */
   centeredLogo?: boolean;
+  /** Use this server's name and optional artwork on its auth pages. */
+  branding?: { name: string; logo: ReactNode };
   /** Collapsed flavor: content centered in the band, replacing the logo (e.g. a
    *  harness-icon row). When set, the logo is not rendered. */
   bandContent?: ReactNode;
@@ -42,10 +44,12 @@ export function AnimatedOmnigentPanel({
   panelHeight = 308,
   autoHeight = false,
   centeredLogo = false,
+  branding,
   bandContent,
   contracted = false,
   children,
 }: AnimatedOmnigentPanelProps) {
+  const panelContent = bandContent ?? branding?.logo;
   // Top-anchored fade to transparent for the contracted (server-list) panel.
   const maskStyle: CSSProperties = contracted
     ? { maskImage: "linear-gradient(black 0px, black 4px, transparent 100%)" }
@@ -54,13 +58,13 @@ export function AnimatedOmnigentPanel({
     <section
       className={`omnigent-card${autoHeight ? " omnigent-card--auto" : ""}`}
       style={{ width: CARD_WIDTH, ...(autoHeight ? {} : { height }) }}
-      aria-label="Omnigent onboarding"
+      aria-label={`${branding?.name ?? "Omnigent"} onboarding`}
     >
       <div className="omnigent-animated-panel" style={{ height: panelHeight, ...maskStyle }}>
-        <BlobGraphic />
+        {!branding?.logo && <BlobGraphic />}
 
-        {bandContent != null ? (
-          <div className="omnigent-panel-band-content">{bandContent}</div>
+        {panelContent != null ? (
+          <div className="omnigent-panel-band-content">{panelContent}</div>
         ) : (
           <img
             src={omnigentLogo}
