@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useAdminViewSwitchShown } from "@/hooks/useAdminViewSwitchShown";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { desktopAppHandoffSupported } from "@/lib/desktopAppHandoff";
-import { isFeatureEnabled } from "@/lib/capabilities";
+import { isFeatureEnabled, settingsIntegrationProviders } from "@/lib/capabilities";
 import {
   getDesktopFeatures,
   supportsBrowser,
@@ -47,7 +47,7 @@ export function useSettingsAvailability(): SettingsAvailability {
   const archiveWorktreeCleanup = loaded?.archive_worktree_cleanup === true;
   const mcpServices = providers.includes("mcp");
   const github = providers.includes("github");
-  const zof = providers.includes("zof");
+  const zof = settingsIntegrationProviders(info).includes("zof");
   const databricks = providers.includes("databricks");
   const projectKanban = isFeatureEnabled(info, "project_kanban");
   const sessionTitleInstructions = loaded?.session_title_instructions === true;

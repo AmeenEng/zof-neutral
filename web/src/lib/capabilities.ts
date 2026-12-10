@@ -196,9 +196,7 @@ export interface ServerInfo {
   sandbox_provider_automation_notices?: Record<string, string>;
   /**
    * Connection providers this deploy has wired (config + store present),
-   * e.g. ``["github"]`` or ``["github", "databricks"]``. Non-empty shows the
-   * Sandbox Integrations nav; the SPA renders one panel per provider via
-   * CONNECTION_PANELS. Adding a provider adds a string here, not a new flag.
+   * e.g. ``["github"]`` or ``["github", "databricks"]``.
    */
   enabled_connections: string[];
   /**
@@ -713,6 +711,18 @@ export function isFeatureEnabled(info: ServerInfo | "loading", feature: FeatureK
     }
   }
   return info.features?.[feature] === true;
+}
+
+/** The Zof app also shows workspace sign-in setup before its connector is enabled. */
+export function settingsIntegrationProviders(info: ServerInfo | "loading"): string[] {
+  if (info === "loading") return [];
+  const providers = (info.enabled_connections ?? []).filter((provider) => provider !== "mcp");
+  if (info.branding?.app_name === "Zof" && !providers.includes("zof")) providers.unshift("zof");
+  return providers;
+}
+
+export function settingsIntegrationTitle(providers: readonly string[]): string {
+  return providers.includes("zof") ? "Integrations" : "Sandbox Integrations";
 }
 
 export function sandboxProfilesEnabled(info: ServerInfo | "loading"): boolean {

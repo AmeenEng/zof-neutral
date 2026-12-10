@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   isAdmin: false,
   agentInstall: false,
   enabledConnections: [] as string[],
+  appName: "",
   nestedAgents: false,
   advisor: false,
 }));
@@ -35,6 +36,7 @@ vi.mock("@/lib/CapabilitiesContext", () => ({
     single_user: mocks.singleUser,
     agent_install: mocks.agentInstall,
     enabled_connections: mocks.enabledConnections,
+    branding: { app_name: mocks.appName },
     sibling_sessions: mocks.nestedAgents,
     proactive_agent_available: mocks.advisor,
   }),
@@ -72,6 +74,7 @@ beforeEach(() => {
   mocks.isAdmin = false;
   mocks.agentInstall = false;
   mocks.enabledConnections = [];
+  mocks.appName = "";
   mocks.nestedAgents = false;
   mocks.advisor = false;
 });
@@ -164,18 +167,25 @@ describe("settingsNavGroups", () => {
   });
 
   it("includes the Sandbox Integrations item only when a connection is enabled", () => {
-    // 5th arg is integrationsEnabled (enabled_connections non-empty). Absent when
-    // the server has no GitHub App configured, so the nav item must not appear.
-    const item = (integrationsEnabled: boolean) =>
-      settingsNavGroups(false, false, false, false, integrationsEnabled)
+    const item = (providers: string[]) =>
+      settingsNavGroups(false, false, false, false, providers)
         .flatMap((g) => g.items)
         .find((i) => i.id === "integrations");
-    expect(item(false)).toBeUndefined();
-    expect(item(true)).toMatchObject({ id: "integrations", label: "Sandbox Integrations" });
+    expect(item([])).toBeUndefined();
+    expect(item(["github"])).toMatchObject({ id: "integrations", label: "Sandbox Integrations" });
   });
 });
 
 describe("SettingsSidebarBody", () => {
+  it("links to Integrations on the Zof app before workspace sign-in is configured", () => {
+    mocks.appName = "Zof";
+    renderBody();
+    expect(screen.getByRole("link", { name: "Integrations" })).toHaveAttribute(
+      "href",
+      "/settings/integrations",
+    );
+  });
+
   it.each([
     { customAgents: false, harnessesOffered: true },
     { customAgents: false, harnessesOffered: false },
@@ -570,7 +580,7 @@ describe("custom agent settings availability", () => {
 
   it("groups Harnesses and Custom agents under Customize and parses embedded detail routes", () => {
     mocks.agentInstall = true;
-    const groups = settingsNavGroups(false, true, false, false, false, true);
+    const groups = settingsNavGroups(false, true, false, false, [], true);
     expect(groups.map((group) => group.title)).toEqual([
       "General",
       "Customize",

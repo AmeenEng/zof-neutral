@@ -33,6 +33,8 @@ import {
   adminGeneralSettingsAvailable,
   customAgentsSettingsEnabled,
   isSingleUserMode,
+  settingsIntegrationProviders,
+  settingsIntegrationTitle,
 } from "@/lib/capabilities";
 import { useIsAdmin } from "@/hooks/useIsAdmin";
 import { isElectronShell } from "@/lib/nativeBridge";
@@ -111,7 +113,7 @@ export function settingsNavGroups(
   isDesktop: boolean,
   isAdmin = false,
   isSingleUser = false,
-  integrationsEnabled = false,
+  integrationProviders: readonly string[] = [],
   customAgentsEnabled = false,
   mcpEnabled = false,
   adminGeneralEnabled = false,
@@ -131,10 +133,10 @@ export function settingsNavGroups(
   ];
   if (!customAgentsEnabled && harnessesOffered) general.splice(2, 0, harnesses);
   // Provider credentials and MCP accounts have separate settings pages.
-  if (integrationsEnabled) {
+  if (integrationProviders.length > 0) {
     general.splice(2, 0, {
       id: "integrations",
-      label: "Sandbox Integrations",
+      label: settingsIntegrationTitle(integrationProviders),
       icon: BlocksIcon,
     });
   }
@@ -267,15 +269,13 @@ export function useSettingsNavGroups(harnessesOffered = true): SettingsNavGroup[
   // `/v1/me` (mode-agnostic) so the group appears for admins under OIDC too,
   // not just accounts deploys. Non-admins never see it.
   const isAdmin = useIsAdmin();
-  const integrationsEnabled =
-    info !== "loading" && (info.enabled_connections ?? []).some((provider) => provider !== "mcp");
   const mcpEnabled = info !== "loading" && (info.enabled_connections ?? []).includes("mcp");
   return settingsNavGroups(
     hasAuthSession,
     isElectronShell(),
     isAdmin,
     isSingleUserMode(info),
-    integrationsEnabled,
+    settingsIntegrationProviders(info),
     customAgentsSettingsEnabled(info),
     mcpEnabled,
     adminGeneralSettingsAvailable(info),

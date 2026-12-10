@@ -26,16 +26,20 @@ function currentViewer() {
   return viewer.kind === "signedIn" ? viewer.userId : null;
 }
 
-export function ZofWorkspaceConnection() {
+export function ZofWorkspaceConnection({ configured = true }: { configured?: boolean }) {
   const viewer = useSyncExternalStore(subscribeIdentity, currentViewer);
   useEffect(() => {
-    void resolveIdentity();
-  }, []);
+    if (configured) void resolveIdentity();
+  }, [configured]);
   const server = getOmnigentServerIdentity() ?? getOmnigentHostGeneration();
   return (
     <SettingsItem entry={entry} className="flex flex-col items-start gap-3">
       <SettingsEntryLabel entry={entry} labelClassName="text-sm" />
-      {viewer ? (
+      {!configured ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          An administrator must enable workspace sign-in before you can connect to Zof Console.
+        </p>
+      ) : viewer ? (
         <WorkspaceControls key={JSON.stringify([server, viewer])} />
       ) : (
         <p className="text-sm text-muted-foreground">

@@ -211,7 +211,11 @@ import {
 import { useAdminViewSwitchShown } from "@/hooks/useAdminViewSwitchShown";
 import { isAdminViewEnabled, setAdminViewEnabled } from "@/lib/adminView";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
-import { isFeatureEnabled } from "@/lib/capabilities";
+import {
+  isFeatureEnabled,
+  settingsIntegrationProviders,
+  settingsIntegrationTitle,
+} from "@/lib/capabilities";
 import { isBootFallbackInfo } from "@/lib/bootCapabilities";
 import { useOmnigentAnalytics, useOmnigentPageView } from "@/lib/analytics";
 import {
@@ -1627,27 +1631,21 @@ function GithubMark({ className }: { className?: string }) {
 }
 
 /**
- * Which panel connects/disconnects each provider. The server's
- * ``enabled_connections`` list says WHICH panels to show; this map says HOW to
- * render each. Adding a provider is one entry here plus one string server-side.
+ * Each provider owns its controls. Only configured providers may start sign-in.
  */
-const CONNECTION_PANELS: Record<string, ComponentType> = {
+const CONNECTION_PANELS: Record<string, ComponentType<{ configured: boolean }>> = {
   zof: ZofWorkspaceConnection,
   github: GithubIntegrationControl,
   databricks: DatabricksIntegrationControl,
 };
 
-/**
- * Sandbox Integrations settings. Renders one connect/disconnect panel per
- * provider the server reports in ``enabled_connections``, in that order. The
- * MCP accounts have their own page; the nav hides this section without other providers.
- */
 function IntegrationsSection() {
   const info = useServerInfo();
-  const providers = info === "loading" ? [] : (info.enabled_connections ?? []);
+  const providers = settingsIntegrationProviders(info);
+  const configured = info === "loading" ? [] : (info.enabled_connections ?? []);
   return (
     <Section
-      title="Sandbox Integrations"
+      title={settingsIntegrationTitle(providers)}
       description={
         providers.includes("zof")
           ? "Manage your connected accounts."
@@ -1659,7 +1657,7 @@ function IntegrationsSection() {
           const Panel = CONNECTION_PANELS[provider];
           return Panel ? (
             <div key={provider} className={cn(index > 0 && "mt-4 border-t border-border pt-4")}>
-              <Panel />
+              <Panel configured={configured.includes(provider)} />
             </div>
           ) : null;
         })}
