@@ -1879,7 +1879,7 @@ def _build_session_response(
         host_online=host_online,
         host_resumable=host_resumable,
         reasoning_effort=conv.reasoning_effort,
-        items=items,
+        items=[item.for_room_api() for item in items],
         permission_level=permission_level,
         sub_agent_name=conv.sub_agent_name,
         kind=conv.kind,

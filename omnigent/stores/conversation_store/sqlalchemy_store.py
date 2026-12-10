@@ -1127,7 +1127,7 @@ def _to_item(row: SqlConversationItem, data_json: str) -> ConversationItem:
         created_at=row.created_at,
         data=parse_item_data(item_type, json.loads(data_json), from_storage=True),
         created_by=row.created_by,
-    )
+    ).bind_legacy_receipt_scope(row.workspace_id, row.conversation_id)
 
 
 def _remap_item_file_references(
@@ -1191,6 +1191,7 @@ def _ranked_latest_message_items(conversation_ids: list[str]) -> Subquery:
     """
     return (
         select(
+            SqlConversationItem.workspace_id,
             SqlConversationItem.conversation_id,
             SqlConversationItem.id,
             SqlConversationItem.response_id,
@@ -4228,7 +4229,7 @@ class SqlAlchemyConversationStore(ConversationStore):
                         created_at=cast(int, values["created_at"]),
                         data=item.data,
                         created_by=item.created_by,
-                    )
+                    ).bind_legacy_receipt_scope(workspace_id, conversation_id)
                 )
                 if item.stable_id is not None:
                     batch_stable[item.stable_id] = persisted[-1]

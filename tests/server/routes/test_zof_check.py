@@ -251,9 +251,13 @@ async def test_authorized_check_is_recoverable_from_the_original_session(
     ]
     _, pending, terminal, file_event = history
     assert file_event["resource"] == {"name": "notes.txt"}
+    snapshot = await auth_client.get(f"/v1/sessions/{session.id}", headers=viewer)
+    assert snapshot.status_code == 200
+    nested = {item["id"]: item["data"] for item in snapshot.json()["items"]}
     assert pending_event["type"] == event["type"] == "response.output_item.done"
     assert pending_event["item"] == pending and event["item"] == terminal
     for marker, done in [(pending, False), (terminal, True)]:
+        assert nested[marker["id"]]["resource"] == {"terminal": done}
         assert marker == {
             "id": marker["id"],
             "response_id": marker["id"],
@@ -393,6 +397,100 @@ async def test_historical_receipt_uses_current_evidence_for_its_original_run(
         assert receipt["status"] == "inconclusive" and receipt["reason"]
         assert receipt["order_id"] is None and receipt["ledger_entries"] == []
         assert receipt["ledger_charges"] is None and receipt["duplicate_charges"] is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "generated",
+        "human",
+        "other-agent",
+        "different-answer-id",
+        "different-result-id",
+        "quoted-header",
+        "edited-footer",
+        "extra-block",
+    ],
+)
+async def test_history_projects_only_the_original_payment_reply(
+    case: str, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    with workspace_scope(17):
+        agent_id = generate_agent_id()
+        SqlAlchemyAgentStore(db_uri).create(
+            agent_id, name="helper", bundle_location="test:///bundle"
+        )
+        parent = store.create_conversation(agent_id=agent_id)
+        room = store.create_conversation(
+            agent_id=agent_id, kind="sub_agent", parent_conversation_id=parent.id
+        )
+        (source,) = store.append(
+            room.id,
+            [
+                NewConversationItem(
+                    type="message",
+                    response_id=room.id,
+                    data=MessageData(role="user", content=[{"type": "input_text", "text": _LINK}]),
+                )
+            ],
+        )
+        key = routes_zof_check._item_key("zof-check-v1", "17", room.id, source.id, _REPO, _COMMIT)
+        answer_id = routes_zof_check._item_key(key, "answer")
+        result_id = routes_zof_check._item_key(key, "result")
+        footer = f"[View verification receipt](#zof-receipt-{source.id})"
+        text = (
+            f"Zof · Failed — payment retry after a lost response\n\n`{_REPO}` at `{_COMMIT}`"
+            f"\n\nRun `{_RUN}`\n\nOrder `order-1`\n\nLedger charges: 2. Duplicate charges: 1."
+            "\n\nTotal charged: USD 2.14\n\n- Charge `charge-1` · USD 1.07"
+            f"\n- Charge `charge-2` · USD 1.07\n\n{footer}"
+        )
+        if case == "quoted-header":
+            text = "> " + text
+        if case == "edited-footer":
+            text += " (for discussion)"
+        content = [{"type": "output_text", "text": text}]
+        if case == "extra-block":
+            content.append({"type": "output_text", "text": "My own notes."})
+        reply = NewConversationItem(
+            type="message",
+            stable_id=None if case == "different-answer-id" else answer_id,
+            response_id=room.id if case == "different-result-id" else result_id,
+            data=MessageData(
+                role="user" if case == "human" else "assistant",
+                agent={"human": None, "other-agent": "helper"}.get(case, "Zof"),
+                content=content,
+            ),
+        )
+        (answer,) = store.append(room.id, [reply])
+        expected = [{"type": "output_text", "text": footer}] if case == "generated" else content
+        # A one-item page carries no companion marker from which to infer provenance.
+        page = await client.get(
+            f"/v1/sessions/{room.id}/items", params={"after": source.id, "limit": 1}
+        )
+        assert page.status_code == 200
+        (visible,) = page.json()["data"]
+        assert visible["id"] == answer.id and visible["content"] == expected
+        snapshot = await client.get(f"/v1/sessions/{room.id}")
+        assert snapshot.status_code == 200
+        assert (
+            next(
+                item["data"]["content"]
+                for item in snapshot.json()["items"]
+                if item["id"] == answer.id
+            )
+            == expected
+        )
+        saved = store.get_item(room.id, answer.id)
+        assert saved is not None and saved.to_api_dict()["content"] == expected
+        assert isinstance(saved.data, MessageData) and saved.data.content == content
+        children = await client.get(f"/v1/sessions/{parent.id}/child_sessions")
+        assert children.status_code == 200
+        preview = children.json()["data"][0]["last_message_preview"]
+        if case == "generated":
+            assert preview == footer
+        else:
+            assert preview.startswith(text.splitlines()[0])
 
 
 @pytest.mark.parametrize("cached", [False, True], ids=["awaited", "cached"])

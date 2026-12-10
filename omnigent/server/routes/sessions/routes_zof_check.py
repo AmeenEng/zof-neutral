@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 import re
 from collections.abc import Coroutine
 from typing import Any, Literal, TypeVar
@@ -16,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from omnigent.db.db_models import current_workspace_id
 from omnigent.entities import ConversationItem, MessageData, NewConversationItem, ResourceEventData
 from omnigent.entities.conversation import ZOF_VERIFICATION_EVENT
+from omnigent.entities.conversation import zof_check_item_key as _item_key
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.runtime import session_stream
 from omnigent.server import zof_verification
@@ -79,10 +78,6 @@ def _revision(item: ConversationItem, repository: str) -> str:
     raise OmnigentError(
         "Post one full commit link for the configured repository.", code=ErrorCode.INVALID_INPUT
     )
-
-
-def _item_key(*parts: str) -> str:
-    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:32]
 
 
 def _marker(key: str, check: PostedCheck) -> NewConversationItem:
