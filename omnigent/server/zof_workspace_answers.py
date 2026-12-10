@@ -280,15 +280,16 @@ def register_workspace_answer_route(
             grant = await resolve_zof_console_grant(request, actor)
             source, digest, conversation, message = _decode(auth, session_id, actor, grant, ref)
 
-            def current_source() -> None:
+            def current_source() -> str:
                 text = saved_text(store.get_item(session_id, source), actor)
                 if text is None or hashlib.sha256(text.encode()).hexdigest() != digest:
                     raise WorkspaceUnavailable
+                return text
 
-            await asyncio.to_thread(current_source)
+            question = await asyncio.to_thread(current_source)
             async with _client(request) as client:
                 answer = await ConsoleTurns(client, grant.origin, grant.bearer).read(
-                    conversation, message
+                    conversation, message, question=question
                 )
             latest = await resolve_zof_console_grant(request, actor)
             if (

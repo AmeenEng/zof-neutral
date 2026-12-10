@@ -166,3 +166,53 @@ async def test_private_read_leaves_prose_exact_without_usable_citations(metadata
         turn = ConsoleTurns(client, "https://console.example.test", "fixture-only")
         assert await turn.read(CONVERSATION, "reply") == prose
     assert calls == [("GET", "/api/copilot/conversations/conv_1/messages")]
+
+
+@pytest.mark.parametrize("is_list_question", [True, False])
+async def test_private_read_separates_saved_test_results_from_numeric_citations(is_list_question):
+    first, second = "c" + "a" * 24, "c" + "b" * 24
+    marker = "a0000000-1000-4000-8000-000000000001"
+    prose = f"Your checkout and invoice tests include {marker}."
+    question = (
+        "What are the exact names of the saved tests in my workspace?"
+        if is_list_question
+        else f"Explain this example from the saved tests guide: {marker}"
+    )
+    titles = ["Test Saved Checkout " + marker, "Test Saved Invoice Export"]
+    sources = [
+        {"n": 7, "title": titles[1], "url": "/tests?test=" + second},
+        {"n": 6, "title": titles[0], "url": "/run/new?save=1&test_id=" + first},
+        {"n": 1, "title": "Help reference", "url": "/docs/saved-tests"},
+        {"n": 2, "title": "Unrelated " + marker, "url": "/docs/other"},
+        {"n": 3, "title": "Offsite", "url": "https://example.test/tests?test=" + first},
+        {"n": 4, "title": "Extra parameter", "url": "/tests?test=" + first + "&mode=other"},
+        {"n": 5, "hidden": True, "title": "Revoked", "url": "/tests?test=" + first},
+    ]
+    row = {
+        "role": "assistant",
+        "id": "recorded",
+        "text": prose,
+        "status": "complete",
+        "citations": [],
+        "sources": sources,
+    }
+    calls = []
+
+    def history(req):
+        calls.append((req.method, req.url.path))
+        return httpx.Response(200, json={"messages": [row], "nextCursor": None})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(history)) as client:
+        turn = ConsoleTurns(client, "https://console.example.test", "fixture-only")
+        expected = prose + (
+            "\n\nSaved tests returned by Console\n- " + "\n- ".join(titles)
+            if is_list_question
+            else ""
+        )
+        assert await turn.read(CONVERSATION, "recorded", question=question) == expected
+        row["citations"] = [6, 1]
+        expected = prose + "\n\nSources\n- Help reference\n- " + titles[0]
+        if is_list_question:
+            expected += "\n\nSaved tests returned by Console\n- " + titles[1]
+        assert await turn.read(CONVERSATION, "recorded", question=question) == expected
+    assert calls == [("GET", "/api/copilot/conversations/conv_1/messages")] * 2

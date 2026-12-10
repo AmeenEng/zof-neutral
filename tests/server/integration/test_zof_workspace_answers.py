@@ -32,9 +32,10 @@ async def test_saved_answer_is_only_released_to_original_browser(
 ):
     app = accounts_app.app
     actor = "editor@example.test"
-    question = "@Zof which runs failed in my workspace?"
+    question = "@Zof what are the exact names of the saved tests in my workspace?"
     private = "Private project answer number 47."
     titles = ["Checkout retry — EUR", "Invoice Export (v2)"]
+    returned_title = "Test Saved Checkout (Not set up yet)"
     bearer = "zofneutral_" + "a" * 43
     company = "company-personal"
     history_reads = 0
@@ -99,6 +100,11 @@ async def test_saved_answer_is_only_released_to_original_browser(
                             {"n": 3, "hidden": True, "kind": "run"},
                             {"n": 1, "title": titles[0], "url": "/runs/private"},
                             {"n": 4, "title": "Uncited item", "url": "/other"},
+                            {
+                                "n": 5,
+                                "title": returned_title,
+                                "url": "/run/new?save=1&test_id=c" + "a" * 24,
+                            },
                         ],
                     },
                 ],
@@ -235,7 +241,15 @@ async def test_saved_answer_is_only_released_to_original_browser(
             assert result.status_code == 200
             assert all(
                 value not in result.text
-                for value in (private, bearer, company, "owned_thread", "msg_2", *titles)
+                for value in (
+                    private,
+                    bearer,
+                    company,
+                    "owned_thread",
+                    "msg_2",
+                    *titles,
+                    returned_title,
+                )
             )
             found = re.search(
                 r"\[View private workspace answer\]\((/v1/sessions/[^)/]+"
@@ -259,7 +273,10 @@ async def test_saved_answer_is_only_released_to_original_browser(
                 )
             assert history_reads == 1
             ok = await client.get(path, headers=cookies[actor])
-            assert ok.json() == {"answer": private + "\n\nSources\n- " + "\n- ".join(titles)}
+            expected = private + "\n\nSources\n- " + "\n- ".join(titles)
+            assert ok.json() == {
+                "answer": expected + "\n\nSaved tests returned by Console\n- " + returned_title
+            }
             assert "no-store" in ok.headers["cache-control"]
             assert history_reads == 2
             other = store.fork_conversation(sid).id
