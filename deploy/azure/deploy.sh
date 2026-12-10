@@ -61,7 +61,7 @@ if [[ $dry == false ]]; then
         [[ -s "$tmp/source/deploy/azure/$packaged" ]] || die "Missing from committed image source: deploy/azure/$packaged"
     done
 fi
-digest=$(lookup "sha256:$(printf '%064d' 0)" acr build "${group[@]}" --registry "$AZ_ACR_NAME" --file deploy/docker/Dockerfile \
+digest=$(lookup "sha256:$(printf '%064d' 0)" acr build "${group[@]}" --registry "$AZ_ACR_NAME" --file "$tmp/source/deploy/docker/Dockerfile" \
     --target azure-pilot --platform linux/amd64 --image "$AZ_APP_NAME:$sha" --no-logs \
     --query "(outputImages || properties.outputImages)[?repository=='$AZ_APP_NAME' && tag=='$sha'].digest | [0]" "$tmp/source")
 [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]] || die 'ACR build returned no matching image digest'
