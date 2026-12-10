@@ -100,7 +100,7 @@ One small Python module, `omnigent/zof/copilot_client.py`, used by both A and B.
 - `web/index.html`: title and "Loading…" text say Zof.
 - Keep "Powered by Omnigent" (`powered_by: true`). It's honest attribution and fits
   `NOTICE`.
-- New Chat list: `restrict_to_agent_names: [zof, <claude agent>, <codex agent>]`.
+- The pilot picker offers Zof, a pilot-managed Claude Agent SDK connection for advisory reviews, Claude Native for terminal work, and Codex Native.
 
 ### 5. Web deploy
 
@@ -178,7 +178,7 @@ the advisory notice. Verification of a posted change has its own endpoint.
 The current Claude Native terminal accepts a paste and assigns its own
 transcript ID. Two people can type identical text. The terminal therefore
 omits the advisory tool until it can tie an input to the signed-in sender.
-Claude SDK supports advisory review with an authenticated saved input.
+An invited editor can use the pilot-managed Claude Agent SDK connection on their assigned registered host. Each advisory call uses that editor’s saved input. A second editor can submit their own review under their own identity.
 
 ### F3 — pilot execution host
 
