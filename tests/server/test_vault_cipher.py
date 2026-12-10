@@ -148,6 +148,7 @@ def test_vault_key_repoint_propagates() -> None:
 def _clear_backend_env(mp: pytest.MonkeyPatch) -> None:
     for var in (
         CREDENTIAL_CIPHER_ENV_VAR,
+        "OMNIGENT_CREDENTIAL_AZURE_KEY_ID",
         CREDENTIAL_KMS_KEY_ENV_VAR,
         CREDENTIAL_VAULT_KEY_ENV_VAR,
     ):

@@ -212,16 +212,13 @@ depth on the storage, not the session boundary.
 ## Dependencies
 
 The credential store is backend-agnostic; each `SecretCipher` backend declares its
-own extra, both imported lazily:
+own extra, loaded on first use:
 
 - **AWS KMS** (`KmsSecretCipher`) needs boto3 — `omnigent[kms]`.
 - **HashiCorp Vault** (`VaultSecretCipher`, Transit) needs hvac — `omnigent[vault]`.
+- **Azure Key Vault** (`AzureKeyVaultSecretCipher`) uses the `omnigent[azure]` extra. A versioned RSA key wraps a fresh AES-GCM data key for each secret. The row identity is authenticated during decryption. See the [Azure pilot setup](../deploy/azure/README.md) for key permissions and runtime identity.
 
-boto3 / hvac load only when the matching backend is selected
-(`OMNIGENT_CREDENTIAL_KMS_KEY_ID` / `OMNIGENT_CREDENTIAL_VAULT_KEY`), so a deployment
-that doesn't enable the credential store — or uses the other backend — needs neither.
-
-`OMNIGENT_CREDENTIAL_CIPHER` (`kms` | `vault`) selects the backend explicitly per
+`OMNIGENT_CREDENTIAL_CIPHER` (`kms` | `vault` | `azure`) selects the backend explicitly per
 server; the chosen backend's key env var is then required. Leave it unset to
 auto-detect the single configured backend — configuring more than one without the
 selector is an error (no silent precedence), and configuring none disables the store.

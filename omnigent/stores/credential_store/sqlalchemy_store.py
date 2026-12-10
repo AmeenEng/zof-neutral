@@ -30,6 +30,7 @@ from omnigent.db.utils import (
     run_write_transaction,
 )
 from omnigent.entities import ProviderConnection
+from omnigent.stores.credential_store.azure_cipher import check_azure_replacement
 from omnigent.stores.credential_store.secret_cipher import SecretCipher, SecretTooLargeError
 
 _logger = logging.getLogger(__name__)
@@ -182,6 +183,8 @@ class CredentialStore:
                 )
                 session.add(row)
             else:
+                # Reconnect can replace a row after reading only its metadata.
+                check_azure_replacement(row.secret_enc, secret_enc)
                 row.secret_enc = secret_enc
                 row.metadata_json = metadata_json
                 row.updated_at = now
@@ -237,6 +240,7 @@ class CredentialStore:
             row = session.get(SqlConnection, (workspace_id, user_id, provider, account_id))
             if row is None:
                 return False
+            check_azure_replacement(row.secret_enc, secret_enc)
             row.secret_enc = secret_enc
             if metadata_json is not None:
                 row.metadata_json = metadata_json

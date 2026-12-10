@@ -8,7 +8,7 @@ Before a release, the operator provides these resources in the selected subscrip
 
 - An Azure Container Registry with ACR Tasks build access and managed-identity image pulls enabled (ACR's ARM audience setting). The deployment identity needs permission to submit builds, read the resources below, deploy a Container App and assign its user-assigned identity.
 - An externally reachable Container Apps environment on a dedicated subnet in the Copilot VNet. Confirm its DNS resolves the Key Vault, PostgreSQL, file share, registry and Copilot endpoints as required by their network policies. Confirm private Copilot ingress and routing from the server subnet. The script checks the environment subnet against the supplied VNet ID. Only the operator can confirm the service behind the private URL belongs to the intended tenant.
-- A dedicated user-assigned managed identity with Key Vault Secrets User access to the listed secrets and pull permission on the pilot image (AcrPull, or the equivalent repository reader on an ABAC-enabled registry). Container Apps uses the identity for secret resolution and image pulls. The application container is configured with identity lifecycle `None`.
+- A dedicated user-assigned managed identity with Key Vault Secrets User access to the listed secrets and pull permission on the pilot image (AcrPull, or the equivalent repository reader on an ABAC-enabled registry). Container Apps uses the identity for secret resolution and image pulls, with identity lifecycle `None`.
 - A PostgreSQL Flexible Server with public access disabled, a dedicated database, and an application login that can create and migrate the application schema. Set the `database-url` secret to a PostgreSQL URI with the Azure server FQDN, database name, percent-encoded userinfo, `sslmode=verify-full` and, where needed, `sslrootcert=/etc/ssl/certs/ca-certificates.crt`. These are the supported query parameters. The container checks the host and TLS settings before the Docker entrypoint reads `DATABASE_URL`.
 - An Azure Files share registered as writable storage on the Container Apps environment. Use a dedicated share and database with a known account roster. The share holds artifacts in `/data/artifacts` and operator settings in `/data`. Keep public sharing disabled in the administrator settings. A persisted administrator override takes precedence over the boot default.
 - A Key Vault populated by its owner. The script only handles secret references. Use a strong generated bootstrap password and at least 32 random bytes encoded as hex for the stable cookie signing secret.
@@ -34,8 +34,20 @@ Pass the trusted HTTPS `ZOF_CONSOLE_ORIGIN` and `OMNIGENT_CREDENTIAL_CIPHER` to 
 | --- | --- |
 | `vault` | `neutral-transit-address` holds the HTTPS address, `neutral-transit-key` names a derived key, and `neutral-transit-token` grants encrypt/decrypt access on that key. Set `OMNIGENT_CREDENTIAL_VAULT_MOUNT` when the mount differs from `transit`. |
 | `kms` | `neutral-kms-key` and `neutral-kms-region` identify the key. `neutral-kms-profile` contains the AWS shared credentials file with a `[default]` profile authorized for encrypt/decrypt on that key. The server reads the profile from a secret volume. The credential owner maintains its rotation. |
+| `azure` | No additional startup secrets. Set `AZ_GRANT_KEY_ID` to the versionless Azure Key Vault key URL and `AZ_GRANT_IDENTITY_NAME` to the dedicated user-assigned identity that accesses that key. |
 
 The pilot identity needs read access to the selected secrets. Run `deploy.sh --dry-run` to inspect the image build arguments and secret references before rollout.
+
+For Azure, provide an RSA wrapping key and a separate grant identity in the app’s resource group. The key may belong to a centrally managed vault in a different resource group. Grant the identity **Key Vault Crypto Service Encryption User** on the key, or equivalent permission to read the key and wrap and unwrap keys. The deployment operator needs permission to attach the identity to the Container App. Allow the app to reach the vault’s data endpoint. Keep older key versions available to unwrap grants after rotation.
+
+```sh
+export OMNIGENT_CREDENTIAL_CIPHER=azure
+export ZOF_CONSOLE_ORIGIN=https://console.example.com
+export AZ_GRANT_IDENTITY_NAME=example-grants-identity
+export AZ_GRANT_KEY_ID=https://example-vault.vault.azure.net/keys/neutral-grants
+```
+
+The script resolves the grant identity’s client ID and makes only that identity available to the main container. To test a disposable value on a Mac first, install the `azure` extra, set `OMNIGENT_CREDENTIAL_CIPHER=azure`, `OMNIGENT_CREDENTIAL_AZURE_KEY_ID` to the same key URL and `OMNIGENT_CREDENTIAL_AZURE_AUTH=cli`. Use a signed-in Azure CLI identity with the key-scoped permissions above to store, reopen and delete the test value.
 
 Sign in to Neutral, open **Settings → Integrations → Zof**, and approve the displayed code in Console under the intended account and company. Return to Neutral and verify the connected company. **Disconnect** revokes that personal grant.
 
