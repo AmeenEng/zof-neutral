@@ -14,24 +14,46 @@ from omnigent.zof.copilot_client import ZofCopilotError, _bounded_content, _untr
 
 ID = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 _LINK_OR_HTML = re.compile(r"[<>]|//|\bwww\.|\b(?:https?|mailto|data|javascript):\S|\]\(", re.I)
+_SAVED_TEST_URL = re.compile(r"/(?:tests\?test=|run/new\?save=1&test_id=)c[a-z0-9]{24}")
+_LIST_SAVED_TESTS = re.compile(
+    r"(?:@zof[:,]?\s+)?(?:please )?"
+    r"(?:(?:(?:list|show(?: me)?|name) |what are (?:the (?:exact )?names of )?)"
+    r"(?:(?:all|the|my|our) )*saved tests|(?:what|which) saved tests do (?:we|i) have)"
+    r"(?: in (?:my|our|the) (?:zof )?workspace)?[.?!]?",
+    re.I,
+)
 
 
-def _with_source_titles(answer: str, row: dict[str, Any]) -> str:
+def _with_source_titles(answer: str, row: dict[str, Any], question: str) -> str:
     citations, sources = row.get("citations"), row.get("sources")
     if not isinstance(citations, list) or not isinstance(sources, list):
         return answer
     cited = {n for n in citations if type(n) is int and n > 0}
+    list_requested = _LIST_SAVED_TESTS.fullmatch(" ".join(question.split())) is not None
+    returned: set[int] = set()
     titles: dict[int, str] = {}
     for source in sources:
         if not isinstance(source, dict):
             continue
         n = source.get("n")
-        if type(n) is not int or n not in cited:
+        if type(n) is not int or n < 1:
             continue
+        if n in titles:
+            titles[n] = ""
+            continue
+        titles[n] = ""
+        if n not in cited:
+            url = source.get("url")
+            if (
+                not list_requested
+                or not isinstance(url, str)
+                or not _SAVED_TEST_URL.fullmatch(url)
+            ):
+                continue
+            returned.add(n)
         title = source.get("title")
         if (
-            n in titles
-            or "hidden" in source
+            "hidden" in source
             or not isinstance(title, str)
             or not title.strip()
             or len(title) > 240
@@ -39,12 +61,15 @@ def _with_source_titles(answer: str, row: dict[str, Any]) -> str:
             or title.lstrip().startswith("/")
             or _LINK_OR_HTML.search(title)
         ):
-            titles[n] = ""
-        else:
-            titles[n] = title
-    # Console displays cited sources by their original number. Keep duplicate numbers ambiguous.
-    visible = [titles[n] for n in sorted(titles) if titles[n]][:8]
-    return answer + "\n\nSources\n- " + "\n- ".join(visible) if visible else answer
+            continue
+        titles[n] = title
+    remaining = 8
+    for heading, numbers in (("Sources", cited), ("Saved tests returned by Console", returned)):
+        visible = [titles[n] for n in sorted(numbers & titles.keys()) if titles[n]][:remaining]
+        if visible:
+            answer += f"\n\n{heading}\n- " + "\n- ".join(visible)
+            remaining -= len(visible)
+    return answer
 
 
 class WorkspaceUnavailable(Exception):
@@ -185,7 +210,7 @@ class ConsoleTurns:
                     return conv, mid
         raise WorkspaceUnavailable
 
-    async def read(self, conversation: str, message_id: str) -> str:
+    async def read(self, conversation: str, message_id: str, *, question: str = "") -> str:
         async with asyncio.timeout(15):
             cursor = None
             # A new question has its own conversation. Its owner can later continue it in Console.
@@ -206,7 +231,7 @@ class ConsoleTurns:
                                 "status": "complete" | "no_answer",
                             }
                         ] if answer.strip():
-                            return _with_source_titles(answer, matches[0])
+                            return _with_source_titles(answer, matches[0], question)
                     break
                 cursor = page.get("nextCursor")
                 if not isinstance(cursor, str):
