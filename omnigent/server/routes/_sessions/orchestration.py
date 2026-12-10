@@ -12261,12 +12261,16 @@ async def _evaluate_policy_with_fresh_engine(
     conversation_store: ConversationStore,
     conv: Conversation,
     ctx: EvaluationContext,
+    *,
+    read_only: bool = False,
 ) -> tuple[PolicyEngine, PolicyResult]:
     """Build and evaluate atomically against persisted policy state."""
     async with _policy_evaluation_lock(session_id):
         engine = await asyncio.to_thread(
             _build_policy_engine_from_spec, spec, session_id, conversation_store, conv
         )
+        if read_only:
+            return engine, await engine.evaluate(ctx, read_only=True)
         return engine, await engine.evaluate(ctx)
 
 
@@ -15256,6 +15260,7 @@ async def _handle_mcp_tools_call(
     request: Request | None = None,
     execute_tool: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
     credential_user: str | None = None,
+    prepare_input: Callable[[], Awaitable[Response]] | None = None,
 ) -> Response:
     """
     Handle a ``tools/call`` JSON-RPC request for the MCP proxy endpoint.
@@ -15294,6 +15299,9 @@ async def _handle_mcp_tools_call(
         the session's runner. ``None`` returns an error response.
     :param actor: Policy principal: initiating user for a verified runner,
         authenticated caller for direct calls, or ``None`` when unknown.
+    :param prepare_input: Optional control response requesting input from the bound runner.
+        Preview the call policy before reading that input. Apply its writes and evaluate
+        the actual result only on the subsequent call carrying the collected input.
     :param credential_user: Authenticated caller whose registry grant is used;
         independent of the initiating policy actor.
     :returns: A JSON-RPC 2.0 response carrying the tool result as MCP
@@ -15350,6 +15358,7 @@ async def _handle_mcp_tools_call(
     if spec is None:
         return _mcp_error_response(rpc_id, -32000, f"Agent not found: {conv.agent_id!r}")
 
+    preview = {"read_only": True} if prepare_input is not None else {}
     if is_retry:
         # ── Retry path: user has responded to the elicitation ────────
         # Verify the opaque requestState.
@@ -15388,7 +15397,7 @@ async def _handle_mcp_tools_call(
             actor=actor,
         )
         engine, retry_result = await _evaluate_policy_with_fresh_engine(
-            session_id, spec, conversation_store, conv, retry_ctx
+            session_id, spec, conversation_store, conv, retry_ctx, **preview
         )
 
         _logger.debug(
@@ -15413,7 +15422,7 @@ async def _handle_mcp_tools_call(
         # Approval never overrides transforms required by the current policy.
         if retry_result.data is not None:
             arguments = cast("dict[str, object]", retry_result.data)
-        if retry_result.action == PolicyAction.ASK:
+        if retry_result.action == PolicyAction.ASK and prepare_input is None:
             # Apply the deciding policy's deferred writes now that the user
             # approved (POLICIES.md §7.2: only on accept).
             if pending.set_labels:
@@ -15433,7 +15442,7 @@ async def _handle_mcp_tools_call(
             actor=actor,
         )
         engine, call_result = await _evaluate_policy_with_fresh_engine(
-            session_id, spec, conversation_store, conv, call_ctx
+            session_id, spec, conversation_store, conv, call_ctx, **preview
         )
 
         _logger.debug(
@@ -15446,7 +15455,7 @@ async def _handle_mcp_tools_call(
         )
 
         if call_result.action == PolicyAction.DENY:
-            if call_result.set_labels:
+            if call_result.set_labels and prepare_input is None:
                 await asyncio.to_thread(engine.apply_label_writes, call_result.set_labels)
             return _mcp_error_response(
                 rpc_id,
@@ -15492,12 +15501,15 @@ async def _handle_mcp_tools_call(
                 session_id=session_id,
             )
         # ALLOW — apply labels now that we know the action is not ASK.
-        if call_result.set_labels:
+        if call_result.set_labels and prepare_input is None:
             await asyncio.to_thread(engine.apply_label_writes, call_result.set_labels)
         # If the policy returned transformed arguments (e.g.
         # PII-redacted args), use them instead of the originals.
         if call_result.data is not None:
             arguments = cast("dict[str, object]", call_result.data)
+
+    if prepare_input is not None:
+        return await prepare_input()
 
     # ── Server-side sys_advise_models intercept ──────────────────────────
     # After policy evaluation (DENY/ASK handled above); arguments may have

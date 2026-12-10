@@ -12,7 +12,8 @@ from omnigent.zof.copilot_client import (
 
 ASK_ZOF_DESCRIPTION = (
     "Call when the user addresses @zof for an opinion, explanation or review. "
-    "For a code review, pass the current git diff. "
+    'Pass a git diff the user supplied. For "@zof review this" in a Claude SDK workspace, '
+    "omit the diff so the host can supply its current tracked changes. "
     'Do not call for "@Zof, check this" on a change post. '
     "That requests recorded verification, which posts its own result in the thread."
 )
@@ -34,6 +35,15 @@ def ask_zof_schema() -> dict[str, object]:
     }
 
 
+def format_advisory_request(request: str, diff: str, files: list[str] | None) -> str:
+    message = request
+    if diff:
+        message += "\n\n--- diff ---\n" + diff
+    if files:
+        message += "\n\n--- files ---\n" + "\n".join(files)
+    return message
+
+
 async def ask_zof(
     request: str,
     diff: str = "",
@@ -45,11 +55,7 @@ async def ask_zof(
     settings = load_settings()
     if settings is None:
         return ZofCopilotError("not_configured").user_message
-    message = request
-    if diff:
-        message += "\n\n--- diff ---\n" + diff
-    if files:
-        message += "\n\n--- files ---\n" + "\n".join(files)
+    message = format_advisory_request(request, diff, files)
     try:
         answer = await chat_sync(
             settings,

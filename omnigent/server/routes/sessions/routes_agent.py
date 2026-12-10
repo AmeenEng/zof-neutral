@@ -746,8 +746,18 @@ def register_agent_routes(
 
                 from omnigent.server.mcp_validation import validate_tool_call
                 from omnigent.server.zof_turn import require_zof_turn_actor
-                from omnigent.zof.ask_zof import AskZofArguments, ask_zof
-                from omnigent.zof.copilot_client import ZofCopilotError, load_settings
+                from omnigent.zof.ask_zof import AskZofArguments, ask_zof, format_advisory_request
+                from omnigent.zof.copilot_client import (
+                    MAX_MESSAGE_CHARS,
+                    ZofCopilotError,
+                    load_settings,
+                    message_units,
+                )
+                from omnigent.zof.workspace_review import (
+                    DIFF_ERRORS,
+                    DIFF_HEADER,
+                    is_saved_workspace_review,
+                )
 
                 invalid = validate_tool_call(params, rpc_id)
                 if invalid is not None:
@@ -768,6 +778,28 @@ def register_agent_routes(
                     )
 
                 turn_actor = await current_actor()
+
+                diff_state = request.headers.get(DIFF_HEADER)
+                raw_args = params.get("arguments") or {}
+                workspace_request = False
+                if diff_state == "offered" or (diff_state is None and not raw_args.get("diff")):
+                    item = await asyncio.to_thread(
+                        conversation_store.get_item, session_id, input_item_id
+                    )
+                    workspace_request = is_saved_workspace_review(item)
+
+                async def request_workspace_diff() -> Response:
+                    if load_settings() is None:
+                        return _mcp_error_response(
+                            rpc_id, -32000, ZofCopilotError("not_configured").user_message
+                        )
+                    if await current_actor() != turn_actor:
+                        raise HTTPException(403, "The Zof turn actor changed")
+                    reply = _mcp_error_response(rpc_id, -32000, DIFF_ERRORS["unavailable"])
+                    if diff_state == "offered":
+                        reply.headers[DIFF_HEADER] = "read"
+                    return reply
+
                 # Another editor may have queued input while this turn was still active.
                 actor = {**(actor or {}), "run_as": turn_actor}
 
@@ -779,6 +811,13 @@ def register_agent_routes(
                         args = AskZofArguments.model_validate(arguments)
                     except ValidationError:
                         return {"isError": True, "result": {"output": "Invalid ask_zof arguments"}}
+                    if diff_state == "ready":
+                        message = format_advisory_request(args.request, args.diff, args.files)
+                        if not args.diff or message_units(message) > MAX_MESSAGE_CHARS:
+                            reason = "too_large" if args.diff else "unavailable"
+                            return {"isError": True, "result": {"output": DIFF_ERRORS[reason]}}
+                    if diff_state is not None and diff_state in DIFF_ERRORS:
+                        return {"isError": True, "result": {"output": DIFF_ERRORS[diff_state]}}
                     answer = await ask_zof(
                         args.request,
                         args.diff,
@@ -799,6 +838,7 @@ def register_agent_routes(
                     credential_user=user_id,
                     request=request,
                     execute_tool=execute_zof,
+                    prepare_input=request_workspace_diff if workspace_request else None,
                 )
                 if await current_actor() != turn_actor:
                     raise HTTPException(403, "The Zof turn actor changed")

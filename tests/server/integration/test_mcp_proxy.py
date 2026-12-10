@@ -275,7 +275,7 @@ def accounts_app(tmp_path, db_uri, monkeypatch):
     )
 
 
-async def _shared_advisory_room(client, db_uri, harness, editors):
+async def _shared_advisory_room(client, db_uri, harness, editors, *, workspace=None):
     from omnigent.server.accounts_store import SqlAlchemyAccountStore
     from omnigent.server.auth import LEVEL_EDIT
     from omnigent.server.passwords import hash_password
@@ -295,6 +295,8 @@ async def _shared_advisory_room(client, db_uri, harness, editors):
     )
     login.raise_for_status()
     metadata: dict[str, Any] = {"title": "Advisory test"}
+    if workspace is not None:
+        metadata["workspace"] = str(workspace)
     if harness.endswith("-native"):
         wrapper = "claude-code-native-ui" if harness == "claude-native" else "codex-native-ui"
         metadata["labels"] = {"omnigent.ui": "terminal", "omnigent.wrapper": wrapper}
@@ -367,7 +369,7 @@ async def test_ask_zof_bound_forward_checks_current_actor_and_edit_on_release(
             {token_bound_runner_id(headers[RUNNER_TUNNEL_TOKEN_HEADER]): object()},
         )
         base = f"/v1/sessions/{sid}"
-        prompt = "@zof review this"
+        prompt = "@zof explain this"
 
         async def send(actor: str, text: str = prompt) -> dict[str, str]:
             response = await client.post(
@@ -441,6 +443,19 @@ async def test_ask_zof_bound_forward_checks_current_actor_and_edit_on_release(
                 )
                 assert (await call(old)).status_code == 403 and not calls
                 acknowledge = True
+                legacy = await send(editor, "@Zof review this diff")
+                unavailable = await call(legacy)
+                from omnigent.zof.workspace_review import DIFF_ERRORS, DIFF_HEADER
+
+                assert unavailable.json()["error"]["message"] == DIFF_ERRORS["unavailable"]
+                assert DIFF_HEADER not in unavailable.headers and not calls
+                store = SqlAlchemyConversationStore(db_uri)
+                finish_zof_turn(
+                    store,
+                    sid,
+                    legacy["X-Omnigent-Input-Item-Id"],
+                    runner_id=store.get_conversation(sid).runner_id,
+                )
             if harness == "codex-native":
                 from omnigent.server.routes._sessions.helpers import _persist_native_policy_notice
                 from omnigent.stores.conversation_store import STARTUP_LABEL
@@ -612,8 +627,22 @@ async def test_ask_zof_bound_forward_checks_current_actor_and_edit_on_release(
             assert len(calls) == expected_calls
 
 
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "tracked",
+        "missing",
+        "opinion",
+        "posted-change",
+        "denied",
+        "declined",
+        "approved",
+        "clean",
+        "framed-limit",
+    ],
+)
 async def test_claude_sdk_advisory_diff_belongs_to_the_saved_editor(
-    accounts_app, db_uri, tmp_path, monkeypatch
+    accounts_app, db_uri, tmp_path, monkeypatch, scenario
 ):
     import asyncio
     from unittest.mock import AsyncMock
@@ -630,6 +659,7 @@ async def test_claude_sdk_advisory_diff_belongs_to_the_saved_editor(
     from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
     from omnigent.zof.copilot_client import ADVISORY_NOTICE
     from tests._helpers.providers import isolate_provider_resolution
+    from tests.host.test_workspace_git_runner import _git, _repository
     from tests.inner.test_claude_sdk_executor import _SDKClient
     from tests.runner.conftest import (
         _drain_session_event_queue,
@@ -641,9 +671,32 @@ async def test_claude_sdk_advisory_diff_belongs_to_the_saved_editor(
     from tests.server.integration.test_native_model_change_failures import _tunneled_runner
 
     editor, peer = "first@example.test", "second@example.test"
-    prompt = "@zof review the greeting change"
-    diff = "--- a/greeting.txt\n+++ b/greeting.txt\n@@ -1 +1 @@\n-Hello red\n+Hello blue\n"
-    arguments = {"request": prompt, "diff": diff}
+    prompt = {"opinion": "@zof what do you think?", "posted-change": "@Zof, check this"}.get(
+        scenario, "@zof review this"
+    )
+    if scenario == "tracked":
+        prompt = "@Zof review this diff"
+    repository = _repository(tmp_path / "repo")
+    workspace = repository / "app"
+    workspace.mkdir()
+    greeting = workspace / "greeting.txt"
+    greeting.write_text("Hello red\n")
+    _git(repository, "add", "app/greeting.txt")
+    _git(repository, "commit", "-qm", "Add greeting")
+    if scenario != "clean":
+        greeting.write_text("Hello blue\n" + ("x" * 7600 if scenario == "framed-limit" else ""))
+    (repository / "a.txt").write_text("outside this workspace\n")
+    (workspace / "local.txt").write_text("untracked note\n")
+    diff = _git(workspace, "diff", "--relative", "HEAD", "--", ".")
+    assert scenario == "clean" or (
+        "-Hello red\n+Hello blue\n" in diff and "outside" not in diff and "local.txt" not in diff
+    )
+    # The synthetic model receives only the ordinary instruction. It supplies no file content.
+    # A model's review wording alone must never authorize a Git read.
+    arguments = {"request": "@zof review this"}
+    if scenario == "framed-limit":
+        arguments["request"] += "x" * 500
+        assert len(diff.encode()) < 8000 < len(arguments["request"] + "\n\n--- diff ---\n" + diff)
     rpc = _jsonrpc("tools/call", params={"name": "ask_zof", "arguments": arguments})
     host_helper = "fixture-host-credential"
     isolate_provider_resolution(monkeypatch, tmp_path / "providers")
@@ -655,6 +708,42 @@ async def test_claude_sdk_advisory_diff_belongs_to_the_saved_editor(
         "omnigent.onboarding.ambient.claude_code_managed_mcp_present", lambda: False
     )
     sdk_results = []
+    read_calls = []
+    decisions = []
+    if scenario in {"denied", "declined", "approved"}:
+        from omnigent.policies.types import PolicyResult
+        from omnigent.runner import pending_approvals
+        from omnigent.spec.types import Phase, PolicyAction
+        from tests.server.routes.test_sessions_mcp_proxy_policy_retry import _FixedPolicyEngine
+
+        class RoomPolicy(_FixedPolicyEngine):
+            async def evaluate(self, ctx, *, read_only=False):
+                if ctx.phase == Phase.TOOL_CALL and ctx.tool_name == "ask_zof":
+                    return self.result
+                return PolicyResult(action=PolicyAction.ALLOW)
+
+        decision = PolicyAction.DENY if scenario == "denied" else PolicyAction.ASK
+        engine = RoomPolicy(
+            PolicyResult(action=decision, reason="Room policy refuses this review")
+        )
+        monkeypatch.setattr(
+            "omnigent.server.routes.sessions._build_policy_engine_from_spec", lambda *args: engine
+        )
+
+        async def decide(**kwargs):
+            decisions.append(list(read_calls))
+            return pending_approvals.Verdict(approved=scenario == "approved")
+
+        monkeypatch.setattr(pending_approvals, "wait_for_user_verdict", decide)
+    import omnigent.zof.workspace_review as workspace_review
+
+    read_diff = workspace_review.read_workspace_diff
+
+    async def capture_read(path):
+        read_calls.append(path)
+        return await read_diff(path)
+
+    monkeypatch.setattr(workspace_review, "read_workspace_diff", capture_read)
 
     class Model(_SDKClient):
         async def receive_response(self):
@@ -682,7 +771,11 @@ async def test_claude_sdk_advisory_diff_belongs_to_the_saved_editor(
     transport = httpx.ASGITransport(app=accounts_app.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://room") as browser:
         sid, cookies, headers = await _shared_advisory_room(
-            browser, db_uri, "claude-sdk", [editor, peer]
+            browser,
+            db_uri,
+            "claude-sdk",
+            [editor, peer],
+            workspace=None if scenario == "missing" else workspace,
         )
         rid = token_bound_runner_id(headers[RUNNER_TUNNEL_TOKEN_HEADER])
         monkeypatch.setattr(accounts_app.app.state, "tunnel_registry", {rid: object()})
@@ -731,6 +824,29 @@ async def test_claude_sdk_advisory_diff_belongs_to_the_saved_editor(
                 item_id = sent.json()["item_id"]
                 assert store.get_item(sid, item_id).created_by == editor
 
+                if scenario in {"missing", "denied", "framed-limit", "declined", "clean"}:
+                    await _await_bg_turn_task(sid)
+                    expected_read = {
+                        "missing": [None],
+                        "denied": [],
+                        "declined": [],
+                        "clean": [workspace],
+                        "framed-limit": [workspace],
+                    }
+                    expected_error = {
+                        "missing": workspace_review.DIFF_ERRORS["unavailable"],
+                        "denied": "Room policy refuses this review",
+                        "declined": "Tool call denied by user",
+                        "clean": workspace_review.DIFF_ERRORS["empty"],
+                        "framed-limit": workspace_review.DIFF_ERRORS["too_large"],
+                    }
+                    assert not calls and read_calls == expected_read[scenario]
+                    if scenario == "declined":
+                        assert decisions == [[]]
+                    [result] = sdk_results
+                    assert result.isError and expected_error[scenario] in result.content[0].text
+                    return
+
                 async def refuse_peer_replay():
                     replay = await browser.post(
                         f"{base}/mcp",
@@ -750,11 +866,19 @@ async def test_claude_sdk_advisory_diff_belongs_to_the_saved_editor(
                     {
                         "conversation_id": f"neutral:{sid}",
                         "actor_id": editor,
-                        "message": f"{prompt}\n\n--- diff ---\n{diff}",
+                        "message": arguments["request"]
+                        + (
+                            f"\n\n--- diff ---\n{diff}"
+                            if scenario in {"tracked", "approved"}
+                            else ""
+                        ),
                         "context": {"source": "zof-neutral", "via": "ask_zof"},
                     }
                 ]
                 [result] = sdk_results
+                assert read_calls == ([workspace] if scenario in {"tracked", "approved"} else [])
+                if scenario == "approved":
+                    assert decisions == [[], [workspace]]
                 assert not result.isError and "Fixture advice" in result.content[0].text
                 assert ADVISORY_NOTICE in result.content[0].text
 

@@ -3050,6 +3050,24 @@ def create_runner_app(
             return UNKNOWN_SESSION_WORKSPACE
         return None
 
+    async def _zof_workspace_diff(session_id: str, spec: AgentSpec | None) -> tuple[str, str]:
+        from omnigent.sandbox.copy_on_write import has_copy_on_write
+        from omnigent.zof.workspace_review import read_workspace_diff
+
+        if spec is None:
+            return "unavailable", ""
+        env = spec.os_env
+        if env and (
+            env.type != "caller_process"
+            or env.cwd
+            or env.start_in_scratch
+            or env.fork
+            or has_copy_on_write(env)
+        ):
+            return "unavailable", ""
+        workspace = await _session_workspace_value(session_id)
+        return await read_workspace_diff(Path(workspace) if workspace else None)
+
     async def _session_runtime_cwd(session_id: str) -> Path | None:
         explicit = await _session_explicit_workspace(session_id)
         if isinstance(explicit, Path):
@@ -8219,6 +8237,18 @@ def create_runner_app(
                                             reattach_client_factory=mcp_reattach_client_factory,
                                             compaction_admission_guard=_compaction_origin_guard(
                                                 conv_id, _owns_live_turn
+                                            ),
+                                            zof_workspace_diff=(
+                                                functools.partial(
+                                                    _zof_workspace_diff,
+                                                    conv_id,
+                                                    _spec_for_dispatch,
+                                                )
+                                                if tool_name == "ask_zof"
+                                                and harness_name == "claude-sdk"
+                                                and dispatch
+                                                and dispatch.zof_input_item_id
+                                                else None
                                             ),
                                             zof_input_item_id=dispatch.zof_input_item_id
                                             if dispatch
