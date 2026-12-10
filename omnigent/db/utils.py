@@ -869,8 +869,7 @@ def _initialize_or_verify_schema(
       and tell the operator to upgrade Omnigent.
 
     :param engine: SQLAlchemy engine bound to the target database.
-    :param db_uri: Database URL, used both for Alembic config and in
-        any migration-failure error message.
+    :param db_uri: Database URL used for Alembic configuration.
     :raises RuntimeError: If automatic schema migration fails or does
         not bring the database to head.
     """
@@ -907,29 +906,24 @@ def _initialize_or_verify_schema(
             current,
             head,
         )
+        retry = (
+            "Take a backup of your database, then run `omnigent debug db-upgrade URL` "
+            "with the configured database URL to inspect or retry the migration."
+        )
         try:
             _run_migrations(engine, db_uri)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — any migration exception may contain credentials
             raise RuntimeError(
                 f"Omnigent database schema is out of date "
                 f"(found revision {current!r}, expected {head!r}) "
-                f"and automatic migration failed. Take a backup of your database, then run\n"
-                f"\n"
-                f"    omnigent debug db-upgrade {db_uri!r}\n"
-                f"\n"
-                f"to inspect or retry the migration manually."
-            ) from exc
+                f"and automatic migration failed ({type(exc).__name__}). {retry}"
+            ) from None
 
         migrated = _get_current_db_revision(engine)
         if migrated != head:
             raise RuntimeError(
                 f"Omnigent automatic database migration did not reach head "
-                f"(started at {current!r}, now at {migrated!r}, expected {head!r}). "
-                f"Take a backup of your database, then run\n"
-                f"\n"
-                f"    omnigent debug db-upgrade {db_uri!r}\n"
-                f"\n"
-                f"to inspect or retry the migration manually."
+                f"(started at {current!r}, now at {migrated!r}, expected {head!r}). {retry}"
             )
 
 
