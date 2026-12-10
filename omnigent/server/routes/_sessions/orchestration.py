@@ -1857,7 +1857,10 @@ def _build_session_response(
         or native_coding_agent_for_harness(harness) is not None
     ):
         labels = {**labels, _CLAUDE_NATIVE_UI_LABEL_KEY: _CLAUDE_NATIVE_UI_LABEL_VALUE}
+    from omnigent.server.zof_verification import verification_repository
+
     return SessionResponse(
+        zof_verification_repository=verification_repository(),
         id=conv.id,
         agent_id=conv.agent_id,
         agent_name=agent_name,

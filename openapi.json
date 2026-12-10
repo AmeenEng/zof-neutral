@@ -5032,6 +5032,30 @@
         "title": "LaunchRunnerRequest",
         "type": "object"
       },
+      "LedgerEntry": {
+        "properties": {
+          "amount_cents": {
+            "format": "int64",
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "charge_id": {
+            "title": "Charge Id",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          }
+        },
+        "required": [
+          "charge_id",
+          "amount_cents",
+          "currency"
+        ],
+        "title": "LedgerEntry",
+        "type": "object"
+      },
       "LiveMCPServerStatus": {
         "description": "One MCP server's connection inside a session's running harness.",
         "properties": {
@@ -6799,6 +6823,121 @@
           "on"
         ],
         "title": "PolicySummary",
+        "type": "object"
+      },
+      "PostedCheck": {
+        "properties": {
+          "bundle_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bundle Sha256"
+          },
+          "commit": {
+            "title": "Commit",
+            "type": "string"
+          },
+          "duplicate_charges": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duplicate Charges"
+          },
+          "ledger_charges": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ledger Charges"
+          },
+          "ledger_entries": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/LedgerEntry"
+            },
+            "title": "Ledger Entries",
+            "type": "array"
+          },
+          "order_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source_item_id": {
+            "title": "Source Item Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "running",
+              "passed",
+              "failed",
+              "inconclusive"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "verification_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verification Run Id"
+          }
+        },
+        "required": [
+          "source_item_id",
+          "repo",
+          "commit",
+          "run_id",
+          "status"
+        ],
+        "title": "PostedCheck",
         "type": "object"
       },
       "PresenceViewer": {
@@ -14259,6 +14398,17 @@
             ],
             "description": "Absolute path on disk where the runner cd's, e.g. `\"/Users/corey/universe/src/foo\"`. Set when the session was bound to a host workspace at create-time, or when the CLI captured `os.getcwd()` at session-create. Always `None` when not yet validated against a host. When a git worktree was created for the session, this is the worktree directory path.",
             "title": "Workspace"
+          },
+          "zof_verification_repository": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Zof Verification Repository"
           }
         },
         "required": [
@@ -25612,6 +25762,106 @@
           }
         },
         "summary": "List Session Items",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/v1/sessions/{session_id}/items/{item_id}/zof-check": {
+      "get": {
+        "operationId": "read_zof_check_v1_sessions__session_id__items__item_id__zof_check_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostedCheck"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read Zof Check",
+        "tags": [
+          "sessions"
+        ]
+      },
+      "post": {
+        "operationId": "start_zof_check_v1_sessions__session_id__items__item_id__zof_check_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostedCheck"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Zof Check",
         "tags": [
           "sessions"
         ]

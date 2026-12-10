@@ -1,0 +1,324 @@
+"""Contract tests for the server's payment verification client."""
+
+import hashlib
+import json
+
+import httpx
+import pytest
+
+from omnigent.server.zof_verification import (
+    LedgerEntry,
+    ZofVerificationClient,
+    ZofVerificationError,
+    verification_repository,
+)
+
+SHA = "a" * 40
+REPO = "sample/payments"
+RUN = "arun_" + "A" * 26
+ENGINE = "vr_" + "B" * 26
+ART = "art_" + "C" * 26
+EV = "ev_" + "D" * 26
+REQ = "req_" + "E" * 26
+CAP = "payments.idempotency"
+AGENT = "idempotency-testing-agent"
+RUNS = "/v1/standalone-runs"
+PATH = f"{RUNS}/{RUN}"
+
+
+def client(handler):
+    return ZofVerificationClient(
+        "https://verification.example",
+        "fixture-credential",
+        REPO,
+        transport=httpx.MockTransport(handler),
+    )
+
+
+def encoded(data):
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def hashed(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def sealed(raw):
+    return httpx.Response(200, content=raw, headers={"X-Content-SHA256": hashed(raw)})
+
+
+def run_view(state):
+    return {
+        "run_id": RUN,
+        "standalone": {
+            "repo": REPO,
+            "commit": SHA,
+            "mode": "verification_only",
+            "capability": CAP,
+            "agent_slug": AGENT,
+            "status": state,
+        },
+        "verification_run_id": ENGINE,
+        "evidence_url": PATH + "/evidence-bundle",
+    }
+
+
+def records(charges):
+    passed = charges == 1
+    outcome = {
+        "agent_slug": AGENT,
+        "status": "pass" if passed else "fail",
+        "output": {
+            "check": "lost-response",
+            "order_ids": ["order1"],
+            "expected_charges": 1,
+            "ledger_charges": charges,
+            "duplicate_charges": charges - 1,
+            "ledger": {
+                "order1": [
+                    {
+                        "order_id": "order1",
+                        "kind": "charge",
+                        "charge_id": f"charge-{i}",
+                        "amount_cents": 4900,
+                        "currency": "usd",
+                    }
+                    for i in range(charges)
+                ]
+            },
+            "requests": [
+                {
+                    "method": "POST",
+                    "path": "/api/checkout",
+                    "attempts": [
+                        {"result": "timeout", "amount_cents": 4900},
+                        {"result": 201, "amount_cents": 4900},
+                    ],
+                }
+            ],
+        },
+    }
+    items = [
+        {
+            "agent_slug": AGENT,
+            "status": "pass" if passed else "fail",
+            "output": {"check": "concurrent", "duplicate_charges": 0 if passed else 4},
+        },
+        outcome,
+    ]
+    artifact = {
+        "artifact_id": ART,
+        "sha256": hashed(encoded(items)),
+        "name": AGENT + ".results.json",
+        "media_type": "application/vnd.zof.agent-result.v1+json",
+    }
+    bundle = {
+        "schema_version": "evidence-bundle/v1",
+        "verification_run_id": ENGINE,
+        "change": {"id": RUN, "repo": REPO, "head_sha": SHA},
+        "manifest": [artifact],
+        "result": {
+            "change_id": RUN,
+            "verification_run_id": ENGINE,
+            "commit": SHA,
+            "status": "VERIFIED" if passed else "FAILED",
+            "requirements": [
+                {
+                    "requirement_id": REQ,
+                    "capability": CAP,
+                    "status": "ESTABLISHED" if passed else "FAILED",
+                    "evidence_refs": [EV],
+                }
+            ],
+        },
+        "evidence": [
+            {
+                "evidence_id": EV,
+                "requirement_id": REQ,
+                "capability": CAP,
+                "change_id": RUN,
+                "verification_run_id": ENGINE,
+                "target": {"commit": SHA},
+                "execution": {"status": "completed"},
+                "served_commit": SHA,
+                "artifacts": [artifact],
+            }
+        ],
+    }
+    return items, bundle
+
+
+@pytest.mark.asyncio
+async def test_start_pins_harness_revision_and_passes_idempotency_key():
+    calls = []
+
+    def post(request):
+        calls.append(request)
+        assert request.url.path == RUNS
+        assert request.headers["Idempotency-Key"] == "post-1"
+        assert request.headers["authorization"] == "Bearer fixture-credential"
+        assert json.loads(request.content) == {
+            "repo": REPO,
+            "commit": SHA,
+            "environment": "test",
+            "agent_slug": AGENT,
+            "capability": CAP,
+            "trigger": "api",
+        }
+        return httpx.Response(202, json={"run_id": RUN})
+
+    api = client(post)
+    assert await api.start(REPO, SHA.upper(), idempotency_key="post-1") == RUN
+    for repo, sha in [("sample/other", SHA), (REPO, "main"), (REPO, SHA[:7])]:
+        with pytest.raises(ZofVerificationError):
+            await api.start(repo, sha, idempotency_key="post-1")
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("charges", [1, 2])
+async def test_reads_bound_sealed_case(charges):
+    items, bundle = records(charges)
+    state = "passed" if charges == 1 else "failed"
+    bundle["bundle_sha256"] = hashed(encoded(bundle))
+    calls = []
+
+    def get(request):
+        calls.append(request.url.path)
+        assert request.url.host == "verification.example"
+        assert request.headers["authorization"] == "Bearer fixture-credential"
+        return {
+            PATH: httpx.Response(200, json=run_view(state)),
+            PATH + "/evidence-bundle": sealed(encoded(bundle)),
+            PATH + "/artifacts/" + ART: sealed(encoded(items)),
+        }[request.url.path]
+
+    receipt = await client(get).status(REPO, SHA, RUN)
+    assert receipt.status == state
+    assert receipt.order_id == "order1"
+    assert receipt.ledger_entries == tuple(
+        LedgerEntry(f"charge-{i}", 4900, "USD") for i in range(charges)
+    )
+    assert receipt.ledger_charges == charges and receipt.duplicate_charges == charges - 1
+    assert (
+        receipt.bundle_sha256 == bundle["bundle_sha256"] and receipt.verification_run_id == ENGINE
+    )
+    assert calls == [PATH, PATH + "/evidence-bundle", PATH + "/artifacts/" + ART]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "different-run",
+        "other-evidence",
+        "redirect",
+        "tampered",
+        "case-missing",
+        "commit-declared",
+        "other-revision",
+        "receipt-mismatch",
+        "case-mismatch",
+        "missing-amount",
+        "absent-retry",
+        "unwitnessed",
+        "no-target-log",
+        "unsafe-id",
+        "too-many-charges",
+    ],
+)
+async def test_requires_run_revision_and_sealed_lost_response(fault):
+    view = run_view("passed")
+    items, bundle = records(1)
+    if fault == "different-run":
+        view["standalone"]["repo"] = "sample/another"
+    if fault == "other-evidence":
+        view["evidence_url"] = "https://outside.example/receipt"
+    if fault == "commit-declared":
+        bundle["commit_claim"] = "Commit declared, not verified"
+    if fault == "other-revision":
+        bundle["evidence"][0]["served_commit"] = "b" * 40
+    if fault == "missing-amount":
+        del items[-1]["output"]["ledger"]["order1"][0]["amount_cents"]
+    if fault == "unsafe-id":
+        items[-1]["output"]["ledger"]["order1"][0]["charge_id"] = "email@example.test"
+    if fault == "absent-retry":
+        items[-1]["output"]["requests"][0]["attempts"].pop()
+    if fault == "too-many-charges":
+        rows = items[-1]["output"]["ledger"]["order1"]
+        rows.extend(dict(rows[0], charge_id=f"other-{i}") for i in range(16))
+    if fault == "unwitnessed":
+        bundle["evidence"][0]["commit_witnessed"] = False
+    if fault == "no-target-log":
+        del bundle["evidence"][0]["served_commit"]
+    if fault == "case-missing":
+        items.pop()
+    if fault == "case-mismatch":
+        items[-1]["output"]["ledger_charges"] = 2
+    bundle["manifest"][0]["sha256"] = hashed(encoded(items))
+    bundle["bundle_sha256"] = hashed(encoded(bundle))
+    if fault == "tampered":
+        bundle["commit_claim"] = "changed after sealing"
+    seen = []
+
+    def get(request):
+        seen.append(request.url.path)
+        assert request.url.host == "verification.example"
+        if request.url.path == PATH:
+            return (
+                httpx.Response(302, headers={"Location": "https://outside.example"})
+                if fault == "redirect"
+                else httpx.Response(200, json=view)
+            )
+        if request.url.path.endswith("/evidence-bundle"):
+            return sealed(encoded(bundle))
+        return sealed(b"[]") if fault == "receipt-mismatch" else sealed(encoded(items))
+
+    api = client(get)
+    if fault in {"different-run", "redirect", "tampered", "receipt-mismatch"}:
+        with pytest.raises(ZofVerificationError):
+            await api.status(REPO, SHA, RUN)
+    else:
+        receipt = await api.status(REPO, SHA, RUN)
+        assert receipt.status == "inconclusive"
+        assert receipt.order_id is None and receipt.ledger_entries == ()
+    if fault in {"different-run", "redirect", "other-evidence"}:
+        assert seen == [PATH]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [("queued", "running"), ("running", "running"), ("timed_out", "inconclusive")],
+)
+async def test_running_and_timeout_need_no_artifact_requests(state, expected):
+    def get(request):
+        assert request.url.path == PATH
+        return httpx.Response(200, json=run_view(state))
+
+    assert (await client(get).status(REPO, SHA, RUN)).status == expected
+
+
+def test_server_only_configuration(monkeypatch):
+    monkeypatch.setenv("ZOF_VERIFICATION_REPO", REPO)
+    monkeypatch.setenv("ZOF_VERIFICATION_URL", "https://verification.example")
+    monkeypatch.delenv("ZOF_VERIFICATION_TOKEN", raising=False)
+    assert verification_repository() is None
+    monkeypatch.setenv("ZOF_VERIFICATION_TOKEN", "fixture-credential")
+    assert verification_repository() == REPO
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://verification.example",
+        "https://user:secret@verification.example",
+        "https://verification.example/path",
+        "https://verification.example?tenant=wrong",
+    ],
+)
+def test_rejects_invalid_service_origin(monkeypatch, origin):
+    monkeypatch.setenv("ZOF_VERIFICATION_REPO", REPO)
+    monkeypatch.setenv("ZOF_VERIFICATION_TOKEN", "fixture-credential")
+    monkeypatch.setenv("ZOF_VERIFICATION_URL", origin)
+    assert verification_repository() is None

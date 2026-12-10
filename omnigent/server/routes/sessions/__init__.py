@@ -923,6 +923,7 @@ def create_sessions_router(
     from omnigent.server.routes.sessions.routes_permissions import register_permissions_routes
     from omnigent.server.routes.sessions.routes_resources import register_resources_routes
     from omnigent.server.routes.sessions.routes_ui import register_ui_routes
+    from omnigent.server.routes.sessions.routes_zof_check import register_zof_check_routes
 
     if pull_request_refresher is None:
         pull_request_refresher = PullRequestRefresher()
@@ -957,6 +958,8 @@ def create_sessions_router(
         permission_store=permission_store,
         agent_cache=agent_cache,
     )
+
+    register_zof_check_routes(router, conversation_store, auth_provider, permission_store)
 
     register_items_routes(
         router,
