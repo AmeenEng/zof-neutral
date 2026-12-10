@@ -270,6 +270,7 @@ export type Bubble =
   | { kind: "compaction_loading"; itemId: string; createdAtS?: number }
   | { kind: "compaction"; itemId: string }
   | { kind: "subagent_activity"; itemId: string; data: Record<string, unknown> }
+  | { kind: "private_workspace_answer"; itemId: string; reference: string; roomId: string }
   | {
       kind: "routing_decision";
       itemId: string;
@@ -376,7 +377,13 @@ function newestAssistantTurnId(blocks: AnyBlock[]): string | null {
     ) {
       return null;
     }
-    if (isNonRenderingBlock(b) || b.type === "tool_result" || isSubagentActivityBlock(b)) continue;
+    if (
+      isNonRenderingBlock(b) ||
+      b.type === "tool_result" ||
+      b.type === "private_workspace_answer" ||
+      isSubagentActivityBlock(b)
+    )
+      continue;
     if (isAnonymousRid(b.ctx.responseId)) continue;
     return b.ctx.responseId;
   }
@@ -890,6 +897,21 @@ function walkBubbles(
       continue;
     }
 
+    if (b.type === "private_workspace_answer") {
+      if (b.ctx.itemId) {
+        lastBubbleStart = i;
+        lastBubbleCount = 1;
+        bubbles.push({
+          kind: b.type,
+          itemId: b.ctx.itemId,
+          reference: b.reference,
+          roomId: b.roomId,
+        });
+      }
+      i += 1;
+      continue;
+    }
+
     // A sub-agent notice joins the assistant work beside it so it folds with
     // that work. With no work after it yet it stands alone, and the run is one
     // re-walk region so all of it can join the work that arrives next.
@@ -1072,7 +1094,8 @@ function walkBubbles(
         isTerminalCommandInput(cur) ||
         cur.type === "compaction" ||
         cur.type === "compaction_loading" ||
-        cur.type === "routing_decision"
+        cur.type === "routing_decision" ||
+        cur.type === "private_workspace_answer"
       )
         break;
       if (isNonRenderingBlock(cur)) {
@@ -1627,6 +1650,7 @@ function isAssistantSideBlock(b: AnyBlock): boolean {
     b.type !== "compaction_loading" &&
     // routing_decision is a standalone top-level chip, not an assistant item.
     b.type !== "routing_decision" &&
+    b.type !== "private_workspace_answer" &&
     b.type !== "response_start" &&
     b.type !== "response_end" &&
     // FileBlock is currently deferred from rendering; skip silently.
@@ -2101,6 +2125,9 @@ export function bubblesEqual(a: Bubble, b: Bubble): boolean {
   if (a.kind === "routing_decision" && b.kind === "routing_decision") {
     // Verdict fields are immutable per item, so the id alone identifies it.
     return a.itemId === b.itemId;
+  }
+  if (a.kind === "private_workspace_answer" && b.kind === "private_workspace_answer") {
+    return a.itemId === b.itemId && a.roomId === b.roomId && a.reference === b.reference;
   }
   if (a.kind === "subagent_activity" && b.kind === "subagent_activity") {
     return a.itemId === b.itemId && a.data === b.data;

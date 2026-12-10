@@ -47,6 +47,7 @@ export function useSettingsAvailability(): SettingsAvailability {
   const archiveWorktreeCleanup = loaded?.archive_worktree_cleanup === true;
   const mcpServices = providers.includes("mcp");
   const github = providers.includes("github");
+  const zof = providers.includes("zof");
   const databricks = providers.includes("databricks");
   const projectKanban = isFeatureEnabled(info, "project_kanban");
   const sessionTitleInstructions = loaded?.session_title_instructions === true;
@@ -65,7 +66,7 @@ export function useSettingsAvailability(): SettingsAvailability {
       accountsEnabled,
       archiveWorktreeCleanup,
       mcpServices,
-      integrationProviders: { github, databricks },
+      integrationProviders: { github, databricks, zof },
       projectKanban,
       sessionTitleInstructions,
       proactiveAgent,
@@ -85,6 +86,7 @@ export function useSettingsAvailability(): SettingsAvailability {
       mcpServices,
       github,
       databricks,
+      zof,
       projectKanban,
       sessionTitleInstructions,
       proactiveAgent,

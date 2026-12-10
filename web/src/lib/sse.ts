@@ -9,7 +9,11 @@ import { parseNativePermissionDelivery } from "./nativePermissionDelivery";
 // reducer never seeing certain events, which the reducer's tests can't
 // catch — please add an SSE-parser test when you touch this.
 
-import { assistantMessagePhase, terminalCommandSubmission } from "./conversationItems";
+import {
+  assistantMessagePhase,
+  terminalCommandSubmission,
+  workspaceAnswerReference,
+} from "./conversationItems";
 import type { JournalEntry } from "./sessionJournal";
 import { readSubagentActivity } from "./subagentActivity";
 import { readTaskActivity } from "./taskActivity";
@@ -1401,6 +1405,9 @@ function parseOutputItem(data: Record<string, unknown>): StreamEvent | null {
     } satisfies TerminalCommandEvent;
   }
 
+  const reference = workspaceAnswerReference(rec);
+  if (reference !== null)
+    return { type: "private_workspace_answer", itemId, responseId, reference };
   // Task markers place and fold like sub-agent markers, so they share the notice kind.
   if (readSubagentActivity(rec) || readTaskActivity(rec)) {
     return {

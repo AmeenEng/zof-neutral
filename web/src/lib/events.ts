@@ -1067,6 +1067,7 @@ export type StreamEvent =
   | ToolResult
   | ToolOutputDelta
   | NativeToolCall
+  | { type: "private_workspace_answer"; itemId: string; responseId: string; reference: string }
   | SlashCommand
   | RoutingDecision
   | TerminalCommandEvent

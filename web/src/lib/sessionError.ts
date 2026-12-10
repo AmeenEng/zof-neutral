@@ -80,6 +80,7 @@ export function latestActivityErrorWindow(
       case "routing_decision":
       case "elicitation":
         return { state: resolvedFailure(), boundaryResolved: true };
+      case "private_workspace_answer":
       case "retry":
       case "compaction_loading":
       case "compaction":

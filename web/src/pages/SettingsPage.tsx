@@ -90,6 +90,7 @@ import {
   UPDATE_MODE_ENTRY,
   UPDATE_MODE_LABELS,
 } from "@/pages/settings/search/catalog/updates";
+import { ZofWorkspaceConnection } from "./settings/ZofWorkspaceConnection";
 import { SettingsEntryLabel, SettingsItem } from "@/pages/settings/search/SettingsItem";
 import {
   settingsControlProps,
@@ -1631,6 +1632,7 @@ function GithubMark({ className }: { className?: string }) {
  * render each. Adding a provider is one entry here plus one string server-side.
  */
 const CONNECTION_PANELS: Record<string, ComponentType> = {
+  zof: ZofWorkspaceConnection,
   github: GithubIntegrationControl,
   databricks: DatabricksIntegrationControl,
 };
@@ -1646,7 +1648,11 @@ function IntegrationsSection() {
   return (
     <Section
       title="Sandbox Integrations"
-      description="External accounts your sandboxes use on your behalf."
+      description={
+        providers.includes("zof")
+          ? "Manage your connected accounts."
+          : "External accounts your sandboxes use on your behalf."
+      }
     >
       <SettingsGroup title="Connections" testId="settings-group-integrations">
         {providers.map((provider, index) => {
