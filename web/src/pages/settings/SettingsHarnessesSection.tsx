@@ -494,6 +494,27 @@ function credentialPresentation(
   return { label: "Signed in", description: "Uses the harness's own login on this host" };
 }
 
+function claudeAccountCredential(account: HarnessAccount | undefined, hostName: string) {
+  const check = `Run claude auth status on ${hostName} to check the current account.`;
+  if (account?.kind === "none") {
+    return {
+      label: "Not signed in",
+      description: `Claude Code reports no active login on ${hostName}.`,
+    };
+  }
+  if (account?.kind === "subscription" || account?.kind === "api_key") {
+    const details = [account.email, account.org, account.plan].filter(Boolean).join(" · ");
+    return {
+      label: account.kind === "api_key" ? "API key" : "Personal subscription",
+      description: [details, account.email ? "" : check].filter(Boolean).join(". "),
+    };
+  }
+  return {
+    label: account?.kind === "unknown" ? "Account status unknown" : "Account not reported",
+    description: check,
+  };
+}
+
 function accountDetails(account: HarnessAccount): string {
   return [account.email, account.org, account.plan].filter(Boolean).join(" · ") || "Signed in";
 }
@@ -764,15 +785,33 @@ function HarnessDetail({
   const mode = harnessFixMode(status.reason);
   const canFix = canSetup && !!host && !host.sandbox_provider;
   const gateway = host?.gateway_inference?.[entry.harness] === true;
-  const account = host?.harness_accounts?.[harnessAccountKey(entry.harness)];
-  const presentedCredential = canSetup
-    ? credentialPresentation(host, entry.harness, credentialKind)
-    : gateway
-      ? {
-          label: "Unity Gateway",
-          description: "Managed credential via the Databricks Unity Gateway",
-        }
-      : { label: "Signed in", description: "Uses the harness's own login on this host" };
+  const claudeCode = entry.harness === "claude-native";
+  const reportsAccount = canSetup && host?.harness_accounts_supported !== false;
+  const account =
+    !claudeCode || reportsAccount
+      ? host?.harness_accounts?.[harnessAccountKey(entry.harness)]
+      : undefined;
+  const personalClaude =
+    claudeCode && !gateway && (!canSetup || !credentialKind || credentialKind === "personal");
+  const reportedClaudeAccount =
+    personalClaude && (account?.kind === "subscription" || account?.kind === "api_key")
+      ? account
+      : undefined;
+  const noticeAccount = claudeCode
+    ? reportedClaudeAccount?.email
+      ? reportedClaudeAccount
+      : undefined
+    : readyNotice?.account;
+  const presentedCredential = personalClaude
+    ? claudeAccountCredential(account, host?.name ?? "the selected host")
+    : canSetup
+      ? credentialPresentation(host, entry.harness, credentialKind)
+      : gateway
+        ? {
+            label: "Unity Gateway",
+            description: "Managed credential via the Databricks Unity Gateway",
+          }
+        : { label: "Signed in", description: "Uses the harness's own login on this host" };
   const credential =
     account?.expired && status.reason === "needs-auth"
       ? {
@@ -808,7 +847,9 @@ function HarnessDetail({
               enhanced={canSetup}
               configuredCredential={
                 status.ready && canSetup
-                  ? (configuredAccountLabel(host, entry.harness) ?? credential.label)
+                  ? personalClaude && !reportedClaudeAccount
+                    ? credential.label
+                    : (configuredAccountLabel(host, entry.harness) ?? credential.label)
                   : undefined
               }
             />
@@ -867,7 +908,7 @@ function HarnessDetail({
           entry={entry}
           host={host}
           version={readyNotice.version}
-          account={readyNotice.account}
+          account={noticeAccount}
         />
       )}
       {(status.needsSetup || status.reason === "cli-unresponsive") && !credentialProblem && (
@@ -915,7 +956,7 @@ function HarnessDetail({
                 entry={entry}
                 host={host}
                 version={readyNotice.version}
-                account={readyNotice.account}
+                account={noticeAccount}
               />
             )}
             {credentialCard}

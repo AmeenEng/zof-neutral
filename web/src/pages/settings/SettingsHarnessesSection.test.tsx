@@ -739,6 +739,108 @@ describe("Harness card navigation", () => {
 });
 
 describe("Harness details", () => {
+  it("shows only the account reported for the selected Claude Code host", () => {
+    hosts = [
+      {
+        ...ONLINE,
+        harness_accounts: { claude: { kind: "subscription", email: "other@example.test" } },
+      },
+      {
+        ...ONLINE,
+        host_id: "h2",
+        name: "second-host",
+        harness_accounts_supported: true,
+        harness_accounts: {
+          claude: {
+            kind: "subscription",
+            email: "reader@example.test",
+            org: "Example",
+            plan: "Max",
+          },
+        },
+      },
+    ];
+    renderHarnesses("claude-native", "?tab=settings&host=h2");
+    expect(screen.getByText("reader@example.test · Example · Max")).toBeTruthy();
+    expect(screen.queryByText(/other@example.test/)).toBeNull();
+  });
+
+  it.each([
+    ["missing", true, undefined, "Account not reported"],
+    ["unknown", true, { kind: "unknown" }, "Account status unknown"],
+    ["signed out", true, { kind: "none" }, "Not signed in"],
+    [
+      "reporting disabled",
+      false,
+      { kind: "subscription", email: "hidden@example.test" },
+      "Account not reported",
+    ],
+  ] as const)(
+    "reports the %s Claude Code account state on the Settings tab",
+    (_, enabled, account, label) => {
+      harnessInstall = enabled;
+      hosts = [
+        {
+          ...ONLINE,
+          harness_accounts_supported: true,
+          harness_accounts: account ? { claude: account } : {},
+        },
+      ];
+      renderHarnesses("claude-native", "?tab=settings");
+      expect(screen.getByText(label)).toBeTruthy();
+      expect(screen.queryByText("Signed in")).toBeNull();
+      expect(screen.queryByText(/hidden@example.test/)).toBeNull();
+      if (account?.kind !== "none")
+        expect(screen.getByText(/claude auth status on my-laptop/)).toBeTruthy();
+    },
+  );
+
+  it("keeps the reported Claude Code subscription plan when the account identity is missing", () => {
+    hosts = [{ ...ONLINE, harness_accounts: { claude: { kind: "subscription", plan: "Max" } } }];
+    renderHarnesses("claude-native", "?tab=settings");
+    expect(screen.getByText("Personal subscription")).toBeTruthy();
+    expect(screen.getByText(/Max.*claude auth status on my-laptop/)).toBeTruthy();
+  });
+
+  it("uses the current host account for the Claude Code setup notice", async () => {
+    hosts = [
+      {
+        ...ONLINE,
+        harness_login_supported: true,
+        harness_accounts: { claude: { kind: "subscription", email: "before@example.test" } },
+      },
+    ];
+    const client = renderHarnesses("claude-native", "?tab=settings");
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
+    act(() =>
+      fixDialogProps.mock.lastCall![0].onFixed({
+        configuredHarnesses: { "claude-native": true },
+        credentialKind: "personal",
+        harnessAccounts: { claude: { kind: "unknown" } },
+      }),
+    );
+    const ready = "Claude Code is ready on my-laptop.";
+    expect(await screen.findByText(`${ready} Checked just now.`)).toBeTruthy();
+    const key = ["hosts", { includeSandbox: false }];
+    act(() =>
+      client.setQueryData<Host[]>(key, [
+        {
+          ...ONLINE,
+          harness_accounts: { claude: { kind: "subscription", email: "after@example.test" } },
+        },
+      ]),
+    );
+    expect(await screen.findByText(`${ready} Signed in as after@example.test.`)).toBeTruthy();
+    act(() =>
+      client.setQueryData<Host[]>(key, [
+        { ...ONLINE, harness_accounts: { claude: { kind: "none" } } },
+      ]),
+    );
+    expect(await screen.findByText(`${ready} Checked just now.`)).toBeTruthy();
+    expect(screen.queryByText(/after@example.test/)).toBeNull();
+  });
+
   it("shows the header, gateway credential, and catalog tabs for an installed harness", () => {
     hosts = [{ ...ONLINE, gateway_inference: { "claude-native": true } }];
     renderHarnesses("claude-native");
@@ -1368,7 +1470,7 @@ describe("Launch settings compatibility", () => {
     startupError = new ApiError("unavailable", status, null);
     renderHarnesses("claude-native");
     selectTab("Settings");
-    expect(screen.getByText("Signed in")).toBeTruthy();
+    expect(screen.getByText("Account not reported")).toBeTruthy();
     expect(screen.queryByText("Startup configuration")).toBeNull();
     if (status === 501)
       expect(screen.getByText("Update my-laptop to see launch settings.")).toBeTruthy();
