@@ -17,6 +17,8 @@ export interface AvailableAgent {
   name: string;
   display_name: string;
   description: string | null;
+  /** Connection requirement from the operator's seeded pilot agent. */
+  connectionNote?: string;
   // Harness/kind from GET /v1/agents, e.g. "codex", "codex-native",
   // "claude-native", or "claude-sdk". null when the server couldn't load
   // the agent's spec. Lets the picker recognise Codex vs Claude agents
@@ -187,11 +189,14 @@ export async function fetchAgentCatalog(): Promise<AgentCatalog> {
 }
 
 function agentFromWire(a: BuiltinAgentWire): AvailableAgent {
+  const pilotAdvisory =
+    a.builtin === true && a.name === "claude-advisory" && a.harness === "claude-sdk";
   return {
     id: a.id,
     name: a.name,
-    display_name: displayNameForAgent(a.name, a.harness),
+    display_name: pilotAdvisory ? "Claude Agent SDK" : displayNameForAgent(a.name, a.harness),
     description: a.description ?? null,
+    ...(pilotAdvisory && a.description ? { connectionNote: a.description } : {}),
     harness: a.harness ?? null,
     skills: a.skills ?? [],
     // Omit rather than set to undefined so toEqual comparisons aren't

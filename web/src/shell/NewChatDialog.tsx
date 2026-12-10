@@ -1587,6 +1587,7 @@ export function AgentHarnessPicker({
         label={agent.display_name}
         summary={summary}
         description={blurb}
+        connectionNote={agent.connectionNote}
         active={active}
         editable={editable && !unavailable}
         isMobile={isMobile}

@@ -48,6 +48,7 @@ import { useSkills } from "@/hooks/useSkills";
 vi.mock("@/hooks/useSkills", () => ({ useSkills: vi.fn() }));
 import type * as IdentityModule from "@/lib/identity";
 import type * as UseConversationsModule from "@/hooks/useConversations";
+import type * as AvailableAgentsModule from "@/hooks/useAvailableAgents";
 import type * as UseHostsModule from "@/hooks/useHosts";
 import type * as UseSkillsModule from "@/hooks/useSkills";
 import type * as AgentLabelsModule from "@/lib/agentLabels";
@@ -14035,6 +14036,53 @@ describe("NewChatLandingScreen picker curation", () => {
   const openPicker = () =>
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
   const row = (id: string) => screen.queryByTestId(`new-chat-landing-agent-${id}`);
+
+  it.each([
+    { builtin: true, harness: "claude-sdk", managed: true },
+    { builtin: false, harness: "claude-sdk", managed: false },
+    { builtin: true, harness: "claude-native", managed: false },
+  ])(
+    "scopes the pilot connection to the seeded advisory SDK ($builtin, $harness)",
+    async ({ builtin, harness, managed }) => {
+      const description =
+        "Advisory diff reviews. Requires a pilot-managed connection on your assigned host.";
+      authenticatedFetchMock.mockResolvedValueOnce(
+        Response.json({
+          data: [
+            { id: "z", name: "zof", harness: "zof", builtin: true },
+            { id: "a", name: "claude-advisory", builtin, harness, description },
+            { id: "n", name: "claude-native-ui", harness: "claude-native", builtin: true },
+            { id: "c", name: "codex-native-ui", harness: "codex-native", builtin: true },
+          ],
+        }),
+      );
+      const { fetchAgentCatalog } = await vi.importActual<typeof AvailableAgentsModule>(
+        "@/hooks/useAvailableAgents",
+      );
+      mockAgents((await fetchAgentCatalog()).agents);
+      curated(["zof", "claude-advisory", "claude-native-ui", "codex-native-ui"], "zof");
+      openPicker();
+      expect(row("z")).toHaveAttribute("data-active", "true");
+      expect(row("n")).toHaveAccessibleName("Claude Code");
+      expect(row("c")).toHaveAccessibleName("Codex");
+      expect(row("n")).not.toHaveTextContent("pilot-managed");
+      if (managed) {
+        expect(row("a")).toHaveAccessibleName("Claude Agent SDK");
+        expect(within(row("a")!).getByText(description)).toBeVisible();
+        expect(row("a")).toHaveAccessibleDescription(
+          /pilot-managed connection on your assigned host/,
+        );
+      } else {
+        expect(row("a")).not.toHaveAccessibleName("Claude Agent SDK");
+        expect(screen.queryByText(description)).toBeNull();
+      }
+      expect(
+        authenticatedFetchMock.mock.calls.every(
+          ([, init]) => !init?.method || init.method === "GET",
+        ),
+      ).toBe(true);
+    },
+  );
 
   it("starts a user with no history on the configured default", () => {
     mockClaudeModels([{ id: "opus", displayName: "Opus", isDefault: true }]);

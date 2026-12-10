@@ -432,9 +432,10 @@ export function HarnessPickerEntry({
     "data-active": row.active ? "true" : undefined,
     "aria-label": row.label,
     "aria-disabled": disabled || undefined,
-    "aria-description": editable
-      ? "Enter to select; Right Arrow to edit configuration."
-      : undefined,
+    "aria-description":
+      [row.connectionNote, editable && "Enter to select; Right Arrow to edit configuration."]
+        .filter(Boolean)
+        .join(" ") || undefined,
     textValue: row.label,
   };
   const content = (
