@@ -8,6 +8,8 @@ from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from ledger_contract import openapi
+
 
 def post_order(ledger, order):
     charge = {**order, "charge_id": uuid4().hex}
@@ -45,4 +47,4 @@ async def receipt(request):
     })
 
 
-app = Starlette(routes=[Route("/health", health), Route("/ledger", receipt)])
+app = Starlette(routes=[Route("/health", health), Route("/ledger", receipt), Route("/openapi.json", openapi)])
