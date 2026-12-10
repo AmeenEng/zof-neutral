@@ -440,6 +440,62 @@ async def test_receipt_requires_read_access_at_disclosure(
     ]
 
 
+@pytest.mark.parametrize(
+    ("current_repo", "expected_status"),
+    [(None, 404), ("example/another", 404), (_REPO.upper(), 200)],
+    ids=["disabled", "changed", "same-repository"],
+)
+async def test_pending_receipt_requires_current_repository_at_disclosure(
+    current_repo: str | None,
+    expected_status: int,
+    client: httpx.AsyncClient,
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ZOF_VERIFICATION_URL", "https://verification.example.test")
+    monkeypatch.setenv("ZOF_VERIFICATION_TOKEN", "test-only")
+    monkeypatch.setenv("ZOF_VERIFICATION_REPO", _REPO)
+    store = SqlAlchemyConversationStore(db_uri)
+    room = store.create_conversation()
+    message = MessageData(role="user", content=[{"type": "input_text", "text": _LINK}])
+    (source,) = store.append(
+        room.id, [NewConversationItem(type="message", response_id=room.id, data=message)]
+    )
+    path = f"/v1/sessions/{room.id}/items/{source.id}/zof-check"
+    monkeypatch.setattr(ZofVerificationClient, "start", AsyncMock(return_value=_RUN))
+    status = AsyncMock(return_value=VerificationReceipt(_RUN, "running", _REPO, _COMMIT))
+    monkeypatch.setattr(ZofVerificationClient, "status", status)
+    assert (await client.post(path)).json()["status"] == "running"
+
+    def finish(repo: str, commit: str, run_id: str) -> VerificationReceipt:
+        if current_repo is None:
+            monkeypatch.delenv("ZOF_VERIFICATION_REPO")
+        else:
+            monkeypatch.setenv("ZOF_VERIFICATION_REPO", current_repo)
+        return VerificationReceipt(
+            run_id,
+            "passed",
+            repo,
+            commit,
+            order_id="recorded-order",
+            ledger_entries=(LedgerEntry("recorded-charge", 107, "USD"),),
+        )
+
+    status.side_effect = finish
+    response = await client.get(path)
+    assert response.status_code == expected_status
+    if expected_status == 200:
+        assert response.json()["order_id"] == "recorded-order"
+    else:
+        assert "recorded-order" not in response.text and "recorded-charge" not in response.text
+    monkeypatch.setenv("ZOF_VERIFICATION_REPO", _REPO)
+    restored = await client.get(path)
+    assert restored.status_code == 200 and restored.json()["ledger_entries"] == [
+        {"charge_id": "recorded-charge", "amount_cents": 107, "currency": "USD"}
+    ]
+    assert status.await_count == 2
+
+
 async def test_posts_after_viewers_leave_in_original_workspace(
     client: httpx.AsyncClient,
     db_uri: str,

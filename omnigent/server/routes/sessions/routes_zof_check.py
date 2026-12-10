@@ -306,6 +306,9 @@ def register_zof_check_routes(
         check = await resolve_check(session_id, item_id, repo, start=start)
         check = await _revalidate_historical(check)
         await require_access(user_id, session_id, LEVEL_READ, permissions, store)
+        current_repo = zof_verification.verification_repository()
+        if current_repo is None or current_repo.lower() != check.repo.lower():
+            raise OmnigentError("Posted change not found.", code=ErrorCode.NOT_FOUND)
         return check
 
     async def resolve_check(
