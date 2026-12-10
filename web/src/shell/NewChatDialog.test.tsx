@@ -8674,13 +8674,19 @@ describe("NewChatLandingScreen", () => {
           branding: {
             app_name: "Zof",
             heading: "",
-            logos: { main: "/v1/branding/logo/main", loading: null, favicon: null },
+            logos: {
+              main: "/v1/branding/logo/main",
+              loading: "/v1/branding/logo/loading",
+              favicon: null,
+            },
             powered_by: true,
           },
         });
         await screen.findByTestId("new-chat-landing-input");
         expect(screen.queryByRole("heading", { level: 1 })).not.toBeInTheDocument();
-        expect(screen.getByRole("img", { name: "Zof" })).toHaveClass("opacity-40");
+        const mark = screen.getByRole("img", { name: "Zof" });
+        expect(mark).toHaveAttribute("src", "/v1/branding/logo/loading");
+        expect(mark).toHaveClass("opacity-40");
       } finally {
         restore?.();
       }

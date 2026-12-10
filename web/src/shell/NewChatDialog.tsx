@@ -7742,7 +7742,7 @@ function NewChatLandingContent({
               />
             ) : (
               <BrandLogo
-                variant="eyes"
+                variant={heading ? "eyes" : "icon"}
                 className={cn("h-14 w-auto shrink-0", !heading && "opacity-40")}
               />
             )}
