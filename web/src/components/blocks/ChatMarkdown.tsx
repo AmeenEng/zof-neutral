@@ -13,6 +13,7 @@
 import type React from "react";
 import { useInRouterContext } from "react-router-dom";
 import { Link } from "@/lib/routing";
+import { ZofReceiptLink } from "@/components/chat/ZofCheckAction";
 import { cloneElement, createContext, useContext, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -1016,6 +1017,8 @@ function MarkdownLink(props: WithHastNode<React.ComponentPropsWithoutRef<"a">>) 
     (props as Record<string, unknown>)[WORKSPACE_FILE_LINK_ATTR] ?? props.href,
   );
   if (reference) return <PrivateWorkspaceAnswer {...reference} />;
+  const receipt = props.href?.match(/^#zof-receipt-([0-9a-f]{32})$/);
+  if (receipt) return <ZofReceiptLink itemId={receipt[1]!}>{props.children}</ZofReceiptLink>;
   const target = parseMentionPillTitle(props.title);
   if (!target) return <WorkspaceFileLink {...props} />;
   if (target.kind === "file") {

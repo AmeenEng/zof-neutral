@@ -9,6 +9,8 @@ import {
   orderedTranscriptItemIds,
 } from "@/lib/blocks";
 import { buildBubbles, type Bubble } from "@/lib/renderItems";
+import { BlockStream } from "@/lib/blockStream";
+import { parseEvent } from "@/lib/sse";
 import { itemsToBlocks } from "@/lib/itemsToBlocks";
 import type { ConversationItem } from "@/lib/conversationItems";
 import type { PendingInput } from "@/lib/types";
@@ -32,6 +34,7 @@ import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import {
   BubbleView,
+  bubbleKey,
   buildUndeliveredBubbles,
   ConversationScrollRefBridge,
   containsMermaidDiagram,
@@ -502,6 +505,56 @@ afterEach(() => {
   useChatStore.setState(initialStoreState);
   usePlanStops.setState({ requests: {}, settledStops: {} });
 });
+
+it.each(["live", "history"] as const)(
+  "keeps direct Zof and neighboring Codex replies attributed on %s render",
+  (source) => {
+    const target = "zof_speaker_" + "a".repeat(32);
+    const records = (
+      [
+        ["codex-before", "codex-native-ui", "I can ask @Zof."],
+        [target, "zof", "One debit is recorded."],
+        ["codex-after", "codex-native-ui", "I updated checkout."],
+        ["ordinary", "zof", "Unattributed imported text."],
+      ] as const
+    ).map(([responseId, model, text]) => ({
+      id: `reply-${responseId}`,
+      response_id: responseId,
+      type: "message" as const,
+      role: "assistant" as const,
+      status: "completed",
+      model,
+      content: [{ type: "output_text" as const, text }],
+    }));
+    const blocks =
+      source === "history"
+        ? itemsToBlocks(records)
+        : new BlockStream().reduceSync(
+            records.flatMap((item) => parseEvent("response.output_item.done", { item }) ?? []),
+          );
+    const bubbles = buildBubbles(blocks, null);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        {bubbles.map((bubble) => (
+          <BubbleView key={bubbleKey(bubble)} bubble={bubble} />
+        ))}
+      </QueryClientProvider>,
+    );
+    const groups = screen.getAllByRole("group", { name: /^Reply from/ });
+    expect(groups.map((group) => group.getAttribute("aria-label"))).toEqual([
+      "Reply from Codex",
+      "Reply from Zof",
+      "Reply from Codex",
+    ]);
+    expect(within(groups[0]!).getByText("I can ask @Zof.")).toBeVisible();
+    expect(within(groups[1]!).getByText("Zof")).toBeVisible();
+    expect(within(groups[1]!).getByText("One debit is recorded.")).toBeVisible();
+    expect(within(groups[2]!).getByText("I updated checkout.")).toBeVisible();
+    expect(
+      screen.getByText("Unattributed imported text.").closest('[aria-label="Reply from Zof"]'),
+    ).toBeNull();
+  },
+);
 
 describe("Mermaid diagram width", () => {
   it("uses the full chat column for a Mermaid fence", () => {

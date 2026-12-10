@@ -56,6 +56,7 @@ import {
   useDesignOutbox,
 } from "@/components/BrowserPane/designTools/core/designOutbox";
 import { SideChatPane } from "./SideChatPane";
+import * as identity from "@/lib/identity";
 
 vi.mock("@/store/chatStore", async (importOriginal) => ({
   ...(await importOriginal<typeof ChatStoreModule>()),
@@ -855,6 +856,36 @@ describe("side-chat selection reply", () => {
   }
 
   afterEach(() => window.getSelection()?.removeAllRanges());
+
+  it("routes @Zof from Reply to the child session and selected stored item", async () => {
+    mockSession.snapshot = { zofVerificationRepository: "demo/payments", permissionLevel: 2 };
+    const url = "https://github.com/demo/payments/commit/" + "a".repeat(40);
+    seedSentMessage(url);
+    const request = vi
+      .spyOn(identity, "authenticatedFetch")
+      .mockImplementation(async (path, options) => {
+        if (String(path).includes("/zof-check") && options?.method === "POST")
+          return Response.json({
+            status: "running",
+            repo: "demo/payments",
+            source_item_id: "sent",
+          });
+        return new Response(null, { status: 404 });
+      });
+    renderPane(<SideChatPane childId={childId} />);
+    selectText(screen.getByText(url));
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    const input = screen.getByTestId("side-chat-input");
+    fireEvent.change(input, { target: { value: "@Zof, check this" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        `/v1/sessions/${childId}/items/sent/zof-check`,
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    expect(send).not.toHaveBeenCalled();
+  });
 
   it("cancels dictation without reverting other reply edits, quotes, or attachments", () => {
     conversationRegistry.acquire(childId).setState({ sessionStatus: "idle" });

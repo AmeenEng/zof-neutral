@@ -116,6 +116,7 @@ import { randomUUID } from "@/lib/randomUUID";
 import { provesNotDelivered } from "@/lib/sendRefusal";
 import { awaitReconnectDelay } from "@/lib/reconnectBackoff";
 import { describeSendFailure } from "@/lib/sendFailure";
+import { zofCheckItemKey } from "@/lib/zofVerification";
 import { isRetryableRequestError, queryRetryDelay } from "@/lib/queryRetry";
 import { conversationRegistry, type ConversationEntry } from "./conversationRegistry";
 import {
@@ -639,6 +640,38 @@ export function hydrateLocalConversation(
         }));
       })
       .then(() => ensureBoundSession(agentId, useChatStore.getState, undefined, realId))
+      .then(() => {
+        if (!initialInputAccepted || restoredDraft) return;
+        // A managed create may have committed a direct reply before the room had
+        // a stream. Its first snapshot is the receipt for our optimistic prompt.
+        setterFor(realId)((state) => {
+          const pending = state.pendingUserMessages.find(
+            (message) => message.tempId === pendingMsgTempId,
+          );
+          const first = state.blocks.find((block) => block.type === "user_message");
+          if (
+            !pending ||
+            !first ||
+            contentKeyOf(first.content) !== contentKeyOf(pending.content) ||
+            !state.blocks.some(
+              (block) =>
+                block.type === "text_done" &&
+                block.speaker === "Zof" &&
+                block.ctx.responseId === first.ctx.responseId,
+            )
+          )
+            return {};
+          const remaining = state.pendingUserMessages.filter((message) => message !== pending);
+          return {
+            pendingUserMessages: remaining,
+            ...(remaining.length === 0 &&
+            state.sessionStatus !== "running" &&
+            state.activeResponse?.state !== "streaming"
+              ? { status: "idle" as const, sendLatchedAt: null }
+              : {}),
+          };
+        });
+      })
       .catch(() => {
         // bindStream records load failures on the conversation.
       });
@@ -3488,6 +3521,16 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         // server can now replay it. The bubble keeps rendering until its
         // consumed event pops it.
         setterFor(sessionId)((s) => ({
+          // A direct room answer has no native turn which could clear this send's latch.
+          ...(postResult.answeredBy === "zof" &&
+            postResult.itemId === stableId &&
+            !alreadyStreaming &&
+            s.sessionStatus !== "running" &&
+            s.activeResponse?.state !== "streaming" && {
+              status: "idle" as const,
+              sendLatchedAt: null,
+              sendLatchSeenRunning: null,
+            }),
           // A command whose receipt beat this reply is already in the transcript.
           pendingUserMessages:
             postResult.pendingId && s.settledCommandIds.includes(postResult.pendingId)
@@ -8682,6 +8725,11 @@ export async function pumpStreamEvents(
       if (controller.signal.aborted) return "aborted";
       if (isConversationDisposed(id)) return "switched";
 
+      if (block.type === "text_done" && block.speaker === "Zof") {
+        // The room reply does not finish or supersede a native agent's live preview.
+        flush(block);
+        continue;
+      }
       if (block.type === "response_start") {
         // New response: force-flush whatever is buffered, then land the
         // marker + lifecycle in one commit. Reset the first-paint latch.
@@ -8802,7 +8850,11 @@ export async function pumpStreamEvents(
         const bufferAt = buffer.findIndex(matchesStreamed);
         if (bufferAt !== -1) {
           const streamed = buffer[bufferAt] as TextDone;
-          buffer[bufferAt] = { ...streamed, ctx: { ...streamed.ctx, itemId } };
+          buffer[bufferAt] = {
+            ...streamed,
+            ...(block.speaker && { speaker: block.speaker }),
+            ctx: { ...streamed.ctx, itemId },
+          };
           continue;
         }
         if (get().blocks.some(matchesStreamed)) {
@@ -8814,7 +8866,11 @@ export async function pumpStreamEvents(
             if (at === -1) return {};
             const streamed = s.blocks[at]!;
             const next = s.blocks.slice();
-            next[at] = { ...streamed, ctx: { ...streamed.ctx, itemId } };
+            next[at] = {
+              ...streamed,
+              ...(block.speaker && { speaker: block.speaker }),
+              ctx: { ...streamed.ctx, itemId },
+            };
             return { blocks: next };
           });
           continue;
@@ -9734,6 +9790,13 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
   };
 
   switch (event.type) {
+    case "zof_check_updated":
+      if (sourceConversationId && queryClient) {
+        void queryClient.invalidateQueries({
+          queryKey: zofCheckItemKey(sourceConversationId, event.sourceItemId),
+        });
+      }
+      return;
     case "response_completed":
     case "response_failed":
       // Prefer contextTokens (last sub-call total) for the context ring — on
@@ -10399,10 +10462,16 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
       applyToConversation((s) => {
         const eventContent = userContentFromEvent(event);
         const pendingHead = s.pendingUserMessages[0];
-        // A message no human typed (a /loop run) was never an optimistic bubble here, so
-        // it may only clear the entry the server names, never the FIFO head.
         const origin = consumedMessageOrigin(event);
-        const ownsNoBubble = origin !== undefined;
+        const named = event.clearedPendingId;
+        // A /loop run owns no optimistic bubble. A direct reply names the
+        // submitted input exactly, even when a different editor sent it.
+        const mustMatchPendingId = origin !== undefined || named === event.itemId;
+        const matchedIndex = named
+          ? s.pendingUserMessages.findIndex(
+              (p) => p.tempId === named || p.pendingId === named || p.stableId === named,
+            )
+          : -1;
         // Bare envelopes typed in the terminal must not consume unrelated web input.
         const unmatchedEnvelope =
           eventContent !== null &&
@@ -10410,7 +10479,6 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
           (!pendingHead || contentKeyOf(pendingHead.content) !== contentKeyOf(eventContent));
         // An older server's skip receipt names a `!cmd` bubble its shell input already
         // cleared: it owns no bubble, and the FIFO head belongs to a later message.
-        const named = event.clearedPendingId;
         const settledShell =
           !!named &&
           s.settledShellInputs.some(
@@ -10428,17 +10496,11 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
           // dropping it strands a duplicate user bubble at the transcript tail.
           // Same precision order as below (named entry, then FIFO head), minus
           // the append.
-          const cleared = event.clearedPendingId;
-          const at = cleared
-            ? s.pendingUserMessages.findIndex(
-                (p) => p.tempId === cleared || p.pendingId === cleared,
-              )
-            : -1;
-          if (at >= 0) {
+          if (matchedIndex >= 0) {
             return {
               pendingUserMessages: [
-                ...s.pendingUserMessages.slice(0, at),
-                ...s.pendingUserMessages.slice(at + 1),
+                ...s.pendingUserMessages.slice(0, matchedIndex),
+                ...s.pendingUserMessages.slice(matchedIndex + 1),
               ],
             };
           }
@@ -10449,7 +10511,7 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
           // and arrives with clearedPendingId unset; dropping the head would
           // steal a real queued message's bubble. Hold the head back for a marker.
           if (
-            ownsNoBubble ||
+            mustMatchPendingId ||
             unmatchedEnvelope ||
             (eventContent !== null && isSystemUserContent(eventContent))
           ) {
@@ -10461,35 +10523,29 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
         }
 
         // 1. Drop by id when the server names the drained entry.
-        const cleared = event.clearedPendingId;
-        if (cleared) {
-          const idx = s.pendingUserMessages.findIndex(
-            (p) => p.tempId === cleared || p.pendingId === cleared,
-          );
-          if (idx >= 0) {
-            const matched = s.pendingUserMessages[idx]!;
-            const content = committedContentFor(event, matched.content);
-            if (content === null) return {};
-            return {
-              pendingUserMessages: [
-                ...s.pendingUserMessages.slice(0, idx),
-                ...s.pendingUserMessages.slice(idx + 1),
-              ],
-              // stableKey = the optimistic bubble's temp id → the
-              // promoted bubble keeps the same React key (no remount).
-              blocks: [
-                ...s.blocks,
-                committedUserBlock(
-                  event.itemId,
-                  content,
-                  matched.tempId,
-                  event.createdBy ?? matched.author,
-                  matched.createdAtS,
-                  origin,
-                ),
-              ],
-            };
-          }
+        if (matchedIndex >= 0) {
+          const matched = s.pendingUserMessages[matchedIndex]!;
+          const content = committedContentFor(event, matched.content);
+          if (content === null) return {};
+          return {
+            pendingUserMessages: [
+              ...s.pendingUserMessages.slice(0, matchedIndex),
+              ...s.pendingUserMessages.slice(matchedIndex + 1),
+            ],
+            // stableKey = the optimistic bubble's temp id → the
+            // promoted bubble keeps the same React key (no remount).
+            blocks: [
+              ...s.blocks,
+              committedUserBlock(
+                event.itemId,
+                content,
+                matched.tempId,
+                event.createdBy ?? matched.author,
+                matched.createdAtS,
+                origin,
+              ),
+            ],
+          };
         }
 
         // 2. FIFO head fallback (id not adopted yet / cross-client).
@@ -10502,7 +10558,7 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
         //    branch 1 and never reaches this fallback.
         const head =
           settledShell ||
-          ownsNoBubble ||
+          mustMatchPendingId ||
           unmatchedEnvelope ||
           (eventContent !== null && isSystemUserContent(eventContent)) ||
           s.pendingUserMessages[0]?.initialDraft

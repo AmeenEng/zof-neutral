@@ -26,12 +26,13 @@ from tests.server.test_credential_store import _store
 from tests.server.test_zof_workspace import event_stream
 
 
-@pytest.mark.parametrize("harness", ["zof", "codex-native"])
+@pytest.mark.parametrize("delivery", ["zof-room", "codex-tool", "codex-room-mention"])
 async def test_saved_answer_is_only_released_to_original_browser(
-    accounts_app, db_uri, monkeypatch, harness
+    accounts_app, db_uri, monkeypatch, delivery
 ):
     app = accounts_app.app
     actor = "editor@example.test"
+    harness = "zof" if delivery == "zof-room" else "codex-native"
     question = "@Zof what are the exact names of the saved tests in my workspace?"
     private = "Private project answer number 47."
     titles = ["Checkout retry — EUR", "Invoice Export (v2)"]
@@ -161,20 +162,30 @@ async def test_saved_answer_is_only_released_to_original_browser(
                 transport=transport, base_url="http://testserver", headers=headers
             ) as host,
         ):
-            sent = await client.post(
-                f"{base}/events",
-                headers=cookies[actor],
-                json={
-                    "type": "message",
-                    "data": {
-                        "role": "user",
-                        "content": [{"type": "input_text", "text": question}],
+            with monkeypatch.context() as intake:
+                if delivery == "codex-tool":
+                    # A native turn admitted by an older Neutral server can still call its tool.
+                    intake.setattr("omnigent.server.zof_speaker.direct_question", lambda *_: None)
+                sent = await client.post(
+                    f"{base}/events",
+                    headers=cookies[actor],
+                    json={
+                        "type": "message",
+                        "data": {
+                            "role": "user",
+                            "stable_id": "d" * 32,
+                            "content": [{"type": "input_text", "text": question}],
+                        },
                     },
-                },
-            )
+                )
             assert sent.status_code == 202, sent.text
-            turn = next(f for f in reversed(forwarded) if f.get("type") == "message")
-            if harness == "zof":
+            if delivery == "codex-room-mention":
+                assert not forwarded
+                result = await client.get(f"{base}/items", headers=cookies[actor])
+                [reply] = [row for row in result.json()["data"] if row.get("role") == "assistant"]
+                assert reply["model"] == "zof"
+                visible = "".join(block["text"] for block in reply["content"])
+            elif delivery == "zof-room":
                 result = await host.post(
                     f"{base}/zof/answer",
                     headers={"X-Omnigent-Input-Item-Id": sent.json()["item_id"]},
@@ -189,6 +200,7 @@ async def test_saved_answer_is_only_released_to_original_browser(
                     e["delta"] for e in texts if e["type"] == "response.output_text.delta"
                 )
             else:
+                turn = next(f for f in reversed(forwarded) if f.get("type") == "message")
                 attempt = turn["delivery_attempt_id"]
                 await _mirror_native_zof_turn(
                     host, sid, harness, question, turn_id="workspace-turn", client_id=attempt

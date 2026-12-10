@@ -1917,6 +1917,52 @@ describe("chatStore — navigate-first first send (B1/B2 regressions)", () => {
     expect(useChatStore.getState().conversationId).toBe(tempConvId);
   });
 
+  it("settles a first Zof question already answered before a managed room opened", async () => {
+    const room = "conv_zof_first";
+    const source = "a".repeat(32);
+    const response = `zof_speaker_${source}`;
+    const question = "@Zof, what can you verify here?";
+    seedSession(room, [
+      { ...userMessage(response, question), id: source },
+      {
+        id: "zof-answer",
+        response_id: response,
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        model: "zof",
+        content: [{ type: "output_text", text: "I can explain the room's evidence." }],
+      },
+    ]);
+    const { tempConvId, pendingMsgTempId } = beginLocalConversation(question, undefined)!;
+    hydrateLocalConversation(
+      tempConvId,
+      room,
+      "agent_xyz",
+      question,
+      undefined,
+      pendingMsgTempId,
+      null,
+      () => {},
+      undefined,
+      undefined,
+      true,
+    );
+
+    await vi.waitFor(() =>
+      expect(useChatStore.getState().blocks).toEqual(
+        expect.arrayContaining([expect.objectContaining({ type: "text_done", speaker: "Zof" })]),
+      ),
+    );
+    expect(useChatStore.getState().pendingUserMessages).toEqual([]);
+    expect(useChatStore.getState().status).toBe("idle");
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) => String(url).endsWith("/events") && init?.method === "POST",
+      ),
+    ).toBe(false);
+  });
+
   it("a pinned background send does not consume the visible conversation's retry id", async () => {
     seedSession("conv_target");
     seedSession("conv_visible");

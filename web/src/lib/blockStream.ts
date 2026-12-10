@@ -39,7 +39,7 @@ import {
   slashCommandEchoText,
   structuredErrorFields,
 } from "./blocks";
-import type { AssistantMessagePhase } from "./conversationItems";
+import type { AssistantMessagePhase, ReplySpeaker } from "./conversationItems";
 import type { StreamEvent } from "./events";
 import { routingExtras } from "./routingDecision";
 import { subagentHandbackReport } from "./subagentHandback";
@@ -267,6 +267,7 @@ function* closeText(
   state: ReducerState,
   itemId: string | null = null,
   phase?: AssistantMessagePhase,
+  speaker?: ReplySpeaker,
 ): Generator<AnyBlock> {
   if (!state.inText) return;
   if (state.accumulated) {
@@ -283,6 +284,7 @@ function* closeText(
     fullText: state.fullText,
     hasCodeBlocks: state.fullText.includes("```"),
     ...(phase !== undefined ? { phase } : {}),
+    ...(speaker && { speaker }),
   } satisfies TextDone;
   state.inText = false;
   state.fullText = "";
@@ -734,7 +736,30 @@ function* processEvent(
     }
 
     // ── Message done ────────────────────────────────
+    case "zof_check_updated":
+      if (event.resultItemId)
+        yield {
+          type: "zof_receipt",
+          ctx: { ...ctx(state, event.resultItemId, event.resultItemId), agent: null, depth: 0 },
+          sourceItemId: event.sourceItemId,
+        };
+      return;
     case "message_done": {
+      // A direct room answer can arrive during a native agent turn. Leave
+      // that turn's open text, tools and response id intact.
+      if (event.speaker === "Zof") {
+        const text = outputTextFromMessageContent(event.content);
+        if (text)
+          yield {
+            type: "text_done",
+            ctx: { ...ctx(state, event.itemId, event.responseId), agent: "zof", depth: 0 },
+            fullText: text,
+            hasCodeBlocks: text.includes("```"),
+            speaker: event.speaker,
+            ...(event.phase !== undefined && { phase: event.phase }),
+          } satisfies TextDone;
+        return;
+      }
       const isResponseSwitch = !!event.responseId && event.responseId !== state.responseId;
       const hadOpenText = state.inText;
       // Snapshot accumulated text BEFORE closeText resets state.fullText —
@@ -758,6 +783,7 @@ function* processEvent(
           state,
           closesSameMessage ? event.itemId || null : null,
           closesSameMessage ? event.phase : undefined,
+          closesSameMessage ? event.speaker : undefined,
         );
       }
 
@@ -793,6 +819,7 @@ function* processEvent(
           fullText: text,
           hasCodeBlocks: text.includes("```"),
           ...(event.phase !== undefined ? { phase: event.phase } : {}),
+          ...(event.speaker && { speaker: event.speaker }),
         } satisfies TextDone;
       }
       return;

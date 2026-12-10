@@ -68,6 +68,25 @@ export interface MessageItem extends BaseItem {
   phase?: string;
 }
 
+/** Speaker names shown on individual replies in a shared Codex room. */
+export type ReplySpeaker = "Codex" | "Zof";
+
+export function replySpeaker(item: {
+  role?: unknown;
+  model?: unknown;
+  response_id?: unknown;
+}): ReplySpeaker | undefined {
+  if (item.role !== "assistant") return undefined;
+  if (item.model === "codex-native-ui") return "Codex";
+  if (
+    item.model === "zof" &&
+    typeof item.response_id === "string" &&
+    /^zof_speaker_[0-9a-f]{32}$/.test(item.response_id)
+  )
+    return "Zof";
+  return undefined;
+}
+
 /** Codex `MessagePhase`: progress narration vs. (partial or final) answer text. */
 export type AssistantMessagePhase = "commentary" | "partial_answer" | "final_answer";
 
@@ -239,6 +258,31 @@ export type ConversationItem =
   | RoutingDecisionItem
   | TerminalCommandItem
   | (BaseItem & Record<string, unknown>);
+
+/** A marker points to a room-scoped check. Its claimed ledger and verdict are never display data. */
+export function zofCheckMarker(
+  item: Record<string, unknown>,
+): { sourceItemId: string; resultItemId?: string } | null {
+  if (
+    item.type !== "resource_event" ||
+    item.event_type !== "zof.verification" ||
+    item.resource_type !== "zof_check" ||
+    typeof item.resource_id !== "string" ||
+    !item.resource_id
+  )
+    return null;
+  const resource = item.resource;
+  const status =
+    resource && typeof resource === "object" && "status" in resource ? resource.status : undefined;
+  const terminal =
+    resource && typeof resource === "object" && "terminal" in resource
+      ? resource.terminal === true
+      : status === "passed" || status === "failed" || status === "inconclusive";
+  return {
+    sourceItemId: item.resource_id,
+    ...(terminal && typeof item.id === "string" && item.id ? { resultItemId: item.id } : {}),
+  };
+}
 
 export function isMessageItem(item: ConversationItem): item is MessageItem {
   return item.type === "message";

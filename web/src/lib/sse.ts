@@ -11,8 +11,10 @@ import { parseNativePermissionDelivery } from "./nativePermissionDelivery";
 
 import {
   assistantMessagePhase,
+  replySpeaker,
   terminalCommandSubmission,
   workspaceAnswerReference,
+  zofCheckMarker,
 } from "./conversationItems";
 import type { JournalEntry } from "./sessionJournal";
 import { readSubagentActivity } from "./subagentActivity";
@@ -1301,12 +1303,17 @@ function parseOutputItem(data: Record<string, unknown>): StreamEvent | null {
     } satisfies ToolResult;
   }
 
+  const check = zofCheckMarker(rec);
+  if (check) return { type: "zof_check_updated", ...check };
+
   if (itemType === "message") {
     if (rec.is_meta === true) return null;
     const content = rec.content;
     const phase = assistantMessagePhase(rec.phase);
+    const speaker = replySpeaker(rec);
     return {
       type: "message_done",
+      ...(speaker && { speaker }),
       content: Array.isArray(content) ? (content as Record<string, unknown>[]) : [],
       itemId,
       responseId,

@@ -22,6 +22,7 @@ import { BlockStream } from "./blockStream";
 import type { StreamEvent } from "./events";
 import { parseEvent } from "./sse";
 import { itemsToBlocks } from "./itemsToBlocks";
+import { buildBubbles } from "./renderItems";
 import type { Response } from "./types";
 
 function makeResponse(opts?: {
@@ -75,6 +76,34 @@ describe("BlockStream — response_start", () => {
 });
 
 describe("BlockStream — block ctx carries response_id and item_id", () => {
+  it("keeps the native stream open when a direct Zof reply arrives between its deltas", () => {
+    const responseId = "codex-turn";
+    const directId = "zof_speaker_" + "b".repeat(32);
+    const blocks = reduce([
+      { type: "response_created", response: makeResponse({ responseId }) },
+      { type: "text_delta", delta: "The checkout " },
+      {
+        type: "message_done",
+        speaker: "Zof",
+        itemId: "zof-answer",
+        responseId: directId,
+        content: [{ type: "output_text", text: "Verification is separate." }],
+      },
+      { type: "text_delta", delta: "receipt is ready." },
+      {
+        type: "message_done",
+        speaker: "Codex",
+        itemId: "codex-answer",
+        responseId,
+        content: [{ type: "output_text", text: "The checkout receipt is ready." }],
+      },
+    ]);
+    expect(blocks.filter((b) => b.type === "text_done")).toMatchObject([
+      { ctx: { responseId: directId }, fullText: "Verification is separate.", speaker: "Zof" },
+      { ctx: { responseId }, fullText: "The checkout receipt is ready.", speaker: "Codex" },
+    ]);
+  });
+
   it("does not adopt lifecycle notice ids as the parent stream identity", () => {
     const blocks = reduce([
       {
@@ -307,6 +336,100 @@ describe("BlockStream — block ctx carries response_id and item_id", () => {
 });
 
 describe("BlockStream — text", () => {
+  it("keeps a server receipt independent of an active coding-agent stream, live and on reload", () => {
+    const item = {
+      type: "resource_event",
+      event_type: "zof.verification",
+      resource_type: "zof_check",
+      id: "receipt",
+      response_id: "receipt",
+      status: "completed",
+      resource_id: "post",
+      resource: { status: "failed", reason: "untrusted event text" },
+    };
+    const event = parseEvent("response.output_item.done", { item });
+    expect(event).toEqual({
+      type: "zof_check_updated",
+      sourceItemId: "post",
+      resultItemId: "receipt",
+    });
+    const blocks = reduce([
+      { type: "response_created", response: makeResponse() },
+      { type: "text_delta", delta: "Before " },
+      event!,
+      { type: "text_delta", delta: "and after." },
+      {
+        type: "message_done",
+        responseId: "resp_1",
+        itemId: "coding-message",
+        content: [{ type: "output_text", text: "Before and after." }],
+      },
+      { type: "response_completed", response: makeResponse() },
+    ]);
+    const marker = { type: "zof_receipt", sourceItemId: "post", ctx: { itemId: "receipt" } };
+    expect(blocks.find((block) => block.type === "zof_receipt")).toMatchObject(marker);
+    expect(itemsToBlocks([item])).toMatchObject([marker]);
+    expect(JSON.stringify(itemsToBlocks([item]))).not.toContain("untrusted event text");
+    expect(blocks.filter((block) => block.type === "text_done")).toMatchObject([
+      {
+        fullText: "Before and after.",
+        ctx: { itemId: "coding-message", responseId: "resp_1", agent: "test-agent" },
+      },
+    ]);
+    const check = {
+      source_item_id: "post",
+      result_item_id: "receipt",
+      repo: "demo/payments",
+      commit: "a".repeat(40),
+      run_id: "run",
+      status: "failed" as const,
+    };
+    const transcript = buildBubbles(
+      blocks.map((block) => (block.type === "zof_receipt" ? { ...block, receipt: check } : block)),
+      null,
+    );
+    expect(transcript.map((bubble) => bubble.kind)).toEqual(["assistant", "zof_receipt"]);
+    expect(transcript[0]).toMatchObject({
+      kind: "assistant",
+      items: [{ kind: "text", text: "Before and after." }],
+    });
+  });
+
+  it("keeps ordinary Zof model names and client-supplied origins in their normal turn", () => {
+    const item = {
+      type: "message",
+      role: "assistant",
+      model: "Zof",
+      origin: "zof_verification",
+      status: "completed",
+      id: "advice",
+      response_id: "resp_1",
+      content: [{ type: "output_text", text: "Zof · Passed" }],
+    };
+    const event = parseEvent("response.output_item.done", { item });
+    expect(event).toMatchObject({ type: "message_done" });
+    const response = makeResponse({ model: "Zof" });
+    expect(
+      reduce([
+        { type: "response_created", response },
+        { type: "text_delta", delta: "Zof · Passed" },
+        event!,
+        { type: "response_completed", response },
+      ]).filter((block) => block.type === "text_done"),
+    ).toMatchObject([{ ctx: { itemId: "advice", agent: "Zof" }, fullText: "Zof · Passed" }]);
+    expect(itemsToBlocks([item])).toMatchObject([{ type: "text_done", fullText: "Zof · Passed" }]);
+    const imported = {
+      ...item,
+      type: "resource_event",
+      event_type: "zof.verification.reference",
+      resource_type: "zof_check",
+      resource_id: "post",
+      resource: { status: "passed" },
+    };
+    expect(parseEvent("response.output_item.done", { item: imported })).toBeNull();
+    expect(itemsToBlocks([imported])).toEqual([]);
+  });
+
   it("message_done content renders without preceding text deltas", () => {
     const blocks = reduce([
       {

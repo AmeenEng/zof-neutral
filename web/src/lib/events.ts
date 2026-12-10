@@ -1,4 +1,8 @@
-import type { AssistantMessagePhase, TerminalCommandSubmission } from "./conversationItems";
+import type {
+  AssistantMessagePhase,
+  ReplySpeaker,
+  TerminalCommandSubmission,
+} from "./conversationItems";
 import type { NativePermissionDelivery } from "./nativePermissionDelivery";
 import type { JournalEntry } from "./sessionJournal";
 // Mirrors sdks/python-client/omnigent_client/_events.py.
@@ -340,6 +344,7 @@ export interface NativeToolCall {
 /** The final assistant message from `output_item.done` (type `message`). */
 export interface MessageDone {
   type: "message_done";
+  speaker?: ReplySpeaker;
   content: Record<string, unknown>[];
   itemId: string;
   responseId: string;
@@ -1052,6 +1057,7 @@ export interface UiOpenFileEvent {
 // ── Union type for all events ────────────────────────────
 
 export type StreamEvent =
+  | { type: "zof_check_updated"; sourceItemId: string; resultItemId?: string }
   | ResponseCreated
   | ResponseQueued
   | ResponseInProgress

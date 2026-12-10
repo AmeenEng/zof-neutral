@@ -380,6 +380,7 @@ from omnigent.util.session_lifecycle import (
     title_without_closed_marker,
 )
 from omnigent.version import VERSION
+from omnigent.zof import reject_direct_response_id
 
 if TYPE_CHECKING:
     from concurrent.futures import Future
@@ -3837,6 +3838,7 @@ def _parse_external_assistant_message(
             "external_assistant_message data.response_id must be a non-empty string",
             code=ErrorCode.INVALID_INPUT,
         )
+    reject_direct_response_id(response_id)
     if len(response_id.strip()) > _EXTERNAL_RESPONSE_ID_MAX_LEN:
         raise OmnigentError(
             "external_assistant_message data.response_id must be at most "
@@ -3938,6 +3940,7 @@ def _parse_external_conversation_item(
             "external_conversation_item data.response_id must be a non-empty string",
             code=ErrorCode.INVALID_INPUT,
         )
+    reject_direct_response_id(response_id)
     if len(response_id.strip()) > _EXTERNAL_RESPONSE_ID_MAX_LEN:
         raise OmnigentError(
             "external_conversation_item data.response_id must be at most "
@@ -12703,10 +12706,11 @@ def _latest_message_preview(
         ``"I'll search the codebase for references…"``, or ``None``.
     """
     for item in items:
-        if not isinstance(item.data, MessageData) or item.data.is_meta:
+        data = item.for_room_api().data
+        if not isinstance(data, MessageData) or data.is_meta:
             continue
         parts: list[str] = []
-        for block in item.data.content:
+        for block in data.content:
             block_type = block.get("type")
             text = block.get("text")
             if block_type == "input_text" and isinstance(text, str):

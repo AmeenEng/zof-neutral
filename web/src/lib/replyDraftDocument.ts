@@ -4,7 +4,7 @@
 import { nanoid } from "nanoid";
 import type { ReplyDraft, ReplyQuote } from "./replyDraft";
 
-// A token is U+FDD0, base64url JSON `[id, text]`, then U+FDD1. These are noncharacters, which
+// A token is U+FDD0, base64url JSON `[id, text, {sourceItemId}?]`, then U+FDD1. These are noncharacters, which
 // no font or paste uses; icon fonts use the private-use area.
 const TOKEN = /\uFDD0[\w-]*\uFDD1/g;
 const TOKEN_SPLIT = /(\uFDD0[\w-]*\uFDD1)/;
@@ -26,26 +26,33 @@ function decode(encoded: string): string {
 }
 
 /** The token line for a quote. */
-export function quoteLine(id: string, text: string): string {
-  return `\uFDD0${encode(JSON.stringify([id, text]))}\uFDD1`;
+export function quoteLine(id: string, text: string, sourceItemId?: string): string {
+  return `\uFDD0${encode(JSON.stringify(sourceItemId ? [id, text, { sourceItemId }] : [id, text]))}\uFDD1`;
 }
 
-function decodeQuoteLine(line: string): Pick<ReplyQuote, "id" | "text"> | null {
+function decodeQuoteLine(line: string): Omit<ReplyQuote, "before"> | null {
   try {
     const parsed: unknown = JSON.parse(decode(line.slice(1, -1)));
-    if (!Array.isArray(parsed) || parsed.length !== 2) return null;
-    const [id, text] = parsed as unknown[];
-    return typeof id === "string" && typeof text === "string" ? { id, text } : null;
+    if (!Array.isArray(parsed) || (parsed.length !== 2 && parsed.length !== 3)) return null;
+    const [id, text, source] = parsed as unknown[];
+    if (typeof id !== "string" || typeof text !== "string") return null;
+    if (parsed.length === 2) return { id, text };
+    return source &&
+      typeof source === "object" &&
+      "sourceItemId" in source &&
+      typeof source.sourceItemId === "string"
+      ? { id, text, sourceItemId: source.sourceItemId }
+      : null;
   } catch {
     return null;
   }
 }
 
 // Decoded token lines, so reading the draft on each keystroke doesn't decode every quote again.
-const decodedQuoteLines = new Map<string, Pick<ReplyQuote, "id" | "text"> | null>();
+const decodedQuoteLines = new Map<string, Omit<ReplyQuote, "before"> | null>();
 
 /** The quote a document line holds, or null for any other line, a damaged token included. */
-export function parseQuoteLine(line: string): Pick<ReplyQuote, "id" | "text"> | null {
+export function parseQuoteLine(line: string): Omit<ReplyQuote, "before"> | null {
   if (!TOKEN_LINE.test(line)) return null;
   let quote = decodedQuoteLines.get(line);
   if (quote === undefined) {
@@ -75,7 +82,7 @@ export function stripQuoteMarks(text: string): string {
 /** The document for `draft`: each quote's text before it, its token line, then the tail. */
 export function weaveReplyDraft(draft: ReplyDraft): string {
   const lines = draft.quotes.flatMap((quote, index) => {
-    const line = quoteLine(quote.id, quote.text);
+    const line = quoteLine(quote.id, quote.text, quote.sourceItemId);
     // As in the textarea, a first quote with no text before it opens the draft.
     return index === 0 && quote.before === "" ? [line] : [stripQuoteMarks(quote.before), line];
   });
@@ -128,8 +135,12 @@ export function replaceQuoteTail(document: string, tail: string): string {
 }
 
 /** `document` with a new quote after it: the tail becomes the quote's text before it. */
-export function appendQuoteToDocument(document: string, text: string): string {
-  const line = quoteLine(nanoid(), text.replace(/\r\n?/g, "\n"));
+export function appendQuoteToDocument(
+  document: string,
+  text: string,
+  sourceItemId?: string,
+): string {
+  const line = quoteLine(nanoid(), text.replace(/\r\n?/g, "\n"), sourceItemId);
   return document === "" ? `${line}\n` : `${document}\n${line}\n`;
 }
 

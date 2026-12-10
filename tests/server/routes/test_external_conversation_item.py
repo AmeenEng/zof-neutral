@@ -1,7 +1,14 @@
 """Tests for externally-forwarded conversation-item parsing."""
 
+import pytest
+
 from omnigent.entities import ConversationItem, MessageData
-from omnigent.server.routes.sessions import _parse_external_conversation_item
+from omnigent.errors import OmnigentError
+from omnigent.server.routes.imports import ImportItemInput
+from omnigent.server.routes.sessions import (
+    _parse_external_assistant_message,
+    _parse_external_conversation_item,
+)
 from omnigent.server.schemas import SessionEventInput
 
 
@@ -65,3 +72,34 @@ def test_native_message_phase_survives_snapshot_serialization() -> None:
         data=parsed.data,
     )
     assert persisted.to_api_dict()["phase"] == "commentary"
+
+
+@pytest.mark.parametrize("source", ["native-item", "assistant-event", "import"])
+def test_only_server_can_assign_a_direct_zof_response_id(source):
+    response_id = "zof_speaker_" + "1" * 32
+    assistant = {
+        "role": "assistant",
+        "agent": "zof",
+        "content": [{"type": "output_text", "text": "hi"}],
+    }
+    with pytest.raises(OmnigentError, match="reserved for Zof"):
+        if source == "import":
+            ImportItemInput(type="message", response_id=response_id, data=assistant).to_item()
+        elif source == "assistant-event":
+            _parse_external_assistant_message(
+                SessionEventInput(
+                    type="external_assistant_message",
+                    data={"agent": "zof", "response_id": response_id, "text": "hi"},
+                )
+            )
+        else:
+            _parse_external_conversation_item(
+                SessionEventInput(
+                    type="external_conversation_item",
+                    data={
+                        "item_type": "message",
+                        "item_data": assistant,
+                        "response_id": response_id,
+                    },
+                )
+            )

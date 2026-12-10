@@ -370,7 +370,7 @@ async def test_ask_zof_bound_forward_checks_current_actor_and_edit_on_release(
             {token_bound_runner_id(headers[RUNNER_TUNNEL_TOKEN_HEADER]): object()},
         )
         base = f"/v1/sessions/{sid}"
-        prompt = "@zof explain this"
+        prompt = "Ask Zof to explain this"
 
         async def send(actor: str, text: str = prompt) -> dict[str, str]:
             response = await client.post(
@@ -699,7 +699,7 @@ async def test_claude_sdk_advisory_diff_belongs_to_the_saved_editor(
     from tests.server.integration.test_native_model_change_failures import _tunneled_runner
 
     editor, peer = "first@example.test", "second@example.test"
-    prompt = {"opinion": "@zof what do you think?", "posted-change": "@Zof, check this"}.get(
+    prompt = {"opinion": "Ask Zof what it thinks", "posted-change": "@Zof, check this"}.get(
         scenario, "@zof review this"
     )
     if scenario == "tracked":

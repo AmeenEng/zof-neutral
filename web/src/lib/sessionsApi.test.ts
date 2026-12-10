@@ -202,6 +202,7 @@ describe("createSession", () => {
       id: "conv_abc",
       agentId: "agent_xyz",
       agentName: null,
+      zofVerificationRepository: null,
       runnerId: undefined,
       hostId: null,
       hostResumable: false,
@@ -1509,9 +1510,23 @@ describe("getSession", () => {
     );
     expect(session.agentId).toBe("agent_xyz");
     expect(session.items).toEqual([]);
+    expect(session.zofVerificationRepository).toBeNull();
     expect(session.usageIncluded).toBe(false);
     expect(session.totalCostUsd).toBeNull();
     expect(session.usageByModel).toBeNull();
+  });
+
+  it("reads the Zof verification repository only from the session snapshot", async () => {
+    fetchMock.mockResolvedValueOnce(
+      mockJsonResponse({
+        id: "conv_verified",
+        agent_id: "agent",
+        status: "idle",
+        created_at: 1704067200,
+        zof_verification_repository: "demo/payments",
+      }),
+    );
+    expect((await getSessionSlim("conv_verified")).zofVerificationRepository).toBe("demo/payments");
   });
 
   it("getSessionSlim can request a runner-backed state refresh", async () => {

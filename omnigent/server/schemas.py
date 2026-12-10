@@ -2640,6 +2640,7 @@ class SessionResponse(BaseModel):
     """
 
     family: SessionFamily | None = None
+    zof_verification_repository: str | None = None
     id: str
     agent_id: str
     agent_name: str | None = None

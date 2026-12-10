@@ -82,6 +82,7 @@ export function latestActivityErrorWindow(
         return { state: resolvedFailure(), boundaryResolved: true };
       case "private_workspace_answer":
       case "retry":
+      case "zof_receipt":
       case "compaction_loading":
       case "compaction":
         break;

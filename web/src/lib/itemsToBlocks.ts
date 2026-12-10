@@ -49,6 +49,7 @@ import {
   type SlashCommandItem,
   type TerminalCommandItem,
   assistantMessagePhase,
+  replySpeaker,
   isCompactionItem,
   isErrorItem,
   isFunctionCallItem,
@@ -61,6 +62,7 @@ import {
   isTerminalCommandItem,
   terminalCommandSubmission,
   workspaceAnswerReference,
+  zofCheckMarker,
 } from "./conversationItems";
 import { nativePolicyNameForAgentName } from "./nativeCodingAgents";
 import { routingExtrasFromWire } from "./routingDecision";
@@ -285,6 +287,9 @@ function itemToBlock(
   const reference = workspaceAnswerReference(data);
   if (roomId && reference !== null)
     return { type: "private_workspace_answer", ctx: ctxFor(item), reference, roomId };
+  const check = zofCheckMarker(data);
+  if (check?.resultItemId)
+    return { type: "zof_receipt", ctx: ctxFor(item), sourceItemId: check.sourceItemId };
   // Task markers place and fold like sub-agent markers, so they share the notice kind.
   if (readSubagentActivity(data) || readTaskActivity(data)) {
     return {
@@ -397,6 +402,7 @@ function userMessageToBlock(item: MessageItem): UserMessageBlock {
 
 function assistantMessageToBlock(item: MessageItem): TextDone {
   const phase = assistantMessagePhase(item.phase);
+  const speaker = replySpeaker(item);
   const text = item.content
     .filter((b): b is { type: "output_text"; text: string } => b.type === "output_text")
     .map((b) => b.text)
@@ -406,6 +412,7 @@ function assistantMessageToBlock(item: MessageItem): TextDone {
     ctx: ctxFor(item),
     fullText: text,
     hasCodeBlocks: text.includes("```"),
+    ...(speaker && { speaker }),
     ...(item.interrupted === true ? { interrupted: true } : {}),
     ...(phase !== undefined ? { phase } : {}),
   };
