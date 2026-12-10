@@ -13562,8 +13562,9 @@ def debug_db_upgrade(url: str) -> None:
     """
     from sqlalchemy import create_engine
 
-    from omnigent.db.utils import _run_migrations
+    from omnigent.db.utils import _run_migrations, normalize_database_url
 
+    url = normalize_database_url(url)
     _require_existing_sqlite_db(url)
     click.echo("Upgrading database schema ...")
     engine = create_engine(url)

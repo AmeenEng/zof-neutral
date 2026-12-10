@@ -73,20 +73,23 @@ def test_malformed_url_raises_click_exception() -> None:
     assert "dummy-parse-password" not in str(error.value)
 
 
-def test_db_upgrade_keeps_connection_credentials_out_of_output(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("scheme", ["postgres", "postgresql"])
+def test_db_upgrade_uses_psycopg_without_printing_credentials(
+    monkeypatch: pytest.MonkeyPatch, scheme: str
 ) -> None:
-    """The operator sees progress while the migration receives the unchanged URL."""
-    url = "postgresql://fixture:dummy-upgrade-password@db.example.invalid/test"
-    engine = Mock()
+    """Both PaaS URL forms select the server's driver for the engine and migrations."""
+    connection = "fixture:dummy-upgrade-password@db.example.invalid/test?sslmode=verify-full"
+    expected = f"postgresql+psycopg://{connection}"
+    create_engine = Mock()
     migrate = Mock()
-    monkeypatch.setattr("sqlalchemy.create_engine", lambda uri: engine)
+    monkeypatch.setattr("sqlalchemy.create_engine", create_engine)
     monkeypatch.setattr("omnigent.db.utils._run_migrations", migrate)
 
-    result = CliRunner().invoke(cli, ["debug", "db-upgrade", url])
+    result = CliRunner().invoke(cli, ["debug", "db-upgrade", f"{scheme}://{connection}"])
 
     assert result.exit_code == 0
-    migrate.assert_called_once_with(engine, url)
+    create_engine.assert_called_once_with(expected)
+    migrate.assert_called_once_with(create_engine.return_value, expected)
     assert "Upgrade complete." in result.output
     assert "dummy-upgrade-password" not in result.output
 
