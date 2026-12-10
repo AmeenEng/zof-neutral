@@ -100,6 +100,7 @@ from omnigent.entities import (
     SlashCommandData,
     parse_item_data,
 )
+from omnigent.entities.conversation import legacy_zof_receipt_link
 from omnigent.errors import ErrorCode, OmnigentError, StaleCursorError
 from omnigent.native.native_coding_agents import native_coding_agent_for_wrapper_label
 from omnigent.native.session_todos import validate_session_todos
@@ -960,6 +961,8 @@ def _fetch_search_snippets(
     rows = session.execute(
         select(
             SqlConversationItem.conversation_id,
+            SqlConversationItem.id,
+            SqlConversationItem.response_id,
             SqlConversationItem.search_text,
         ).join(
             earliest,
@@ -971,10 +974,18 @@ def _fetch_search_snippets(
         )
     ).all()
     out: dict[str, str] = {}
-    for conv_id, search_text in rows:
+    for conv_id, item_id, response_id, search_text in rows:
         if not search_text:
             continue
-        snippet = build_search_snippet(search_text, query)
+        # Match on the stored text, but excerpt only what this surface may display.
+        receipt_link = legacy_zof_receipt_link(
+            search_text,
+            workspace_id=workspace_id,
+            session_id=conv_id,
+            item_id=item_id,
+            response_id=response_id,
+        )
+        snippet = build_search_snippet(receipt_link or search_text, query)
         if snippet is not None:
             out[conv_id] = snippet
     return out
