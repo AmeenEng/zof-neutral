@@ -71,7 +71,18 @@ def recorded_log():
         "served_commit": SHA,
         "source": "fixture access log",
         "requests": [
-            {"method": "GET", "path": "/ledger", "status": 200, "time": "2026-01-01T00:00:00Z"}
+            {
+                "method": "POST",
+                "path": "/api/checkout",
+                "status": 200,
+                "time": "2026-01-01T00:00:01Z",
+            },
+            {
+                "method": "GET",
+                "path": "/api/lab/ledger?order_id=order1",
+                "status": 200,
+                "time": "2026-01-01T00:00:02Z",
+            },
         ],
     }
 
@@ -81,6 +92,21 @@ def records(charges):
     outcome = {
         "agent_slug": AGENT,
         "status": "pass" if passed else "fail",
+        "assertions": [
+            {
+                "field": "ledger.charges_for_order",
+                "expected": 1,
+                "actual": charges,
+                "passed": passed,
+            },
+            {"field": "store.outcome", "expected": "paid", "actual": "paid", "passed": True},
+            {
+                "field": "store.charge_is_the_ledger_charge",
+                "expected": True,
+                "actual": passed,
+                "passed": passed,
+            },
+        ],
         "output": {
             "check": "lost-response",
             "order_ids": ["order1"],
@@ -103,11 +129,19 @@ def records(charges):
                 {
                     "method": "POST",
                     "path": "/api/checkout",
+                    "status": 200,
+                    "outcome": "paid",
                     "attempts": [
                         {"result": "timeout", "amount_cents": 4900},
-                        {"result": 201, "amount_cents": 4900},
+                        {
+                            "result": 201,
+                            "amount_cents": 4900,
+                            "replayed": passed,
+                            "charge_id": f"charge-{charges - 1}",
+                        },
                     ],
-                }
+                },
+                {"method": "GET", "path": "/api/lab/ledger?order_id=order1", "status": 200},
             ],
         },
     }
@@ -309,6 +343,11 @@ async def test_target_log_must_belong_to_selected_evidence(fault):
         "wrong-schema",
         "other-service",
         "invalid-request",
+        "no-checkout",
+        "other-order",
+        "different-checkout-status",
+        "reversed",
+        "earlier-ledger",
         "missing-source",
         "wrong-length",
         "wire-hash",
@@ -327,6 +366,16 @@ async def test_verifies_target_log_bytes_and_served_revision(fault):
         log["service"] = "other-fixture"
     elif fault == "invalid-request":
         log["requests"][0]["time"] = "yesterday"
+    elif fault == "no-checkout":
+        log["requests"].pop(0)
+    elif fault == "other-order":
+        log["requests"][1]["path"] = "/api/lab/ledger?order_id=another"
+    elif fault == "different-checkout-status":
+        log["requests"][0]["status"] = 201
+    elif fault == "reversed":
+        log["requests"].reverse()
+    elif fault == "earlier-ledger":
+        log["requests"][1]["time"] = "2026-01-01T00:00:00Z"
     elif fault == "missing-source":
         del log["source"]
     raw = encoded(log)
@@ -350,6 +399,27 @@ async def test_verifies_target_log_bytes_and_served_revision(fault):
     assert receipt.status == "inconclusive" and receipt.verification_run_id == ENGINE
     assert receipt.bundle_sha256 == bundle["bundle_sha256"]
     assert receipt.ledger_charges is None and receipt.ledger_entries == ()
+
+
+@pytest.mark.parametrize("status", [404, 409, 410, 503])
+async def test_results_artifact_unavailable(status):
+    _, bundle = records(1)
+    bundle["bundle_sha256"] = hashed(encoded(bundle))
+
+    def get(request):
+        return {
+            PATH: httpx.Response(200, json=run_view("passed")),
+            PATH + "/evidence-bundle": sealed(encoded(bundle)),
+            PATH + "/artifacts/" + ART: httpx.Response(status),
+        }[request.url.path]
+
+    if status == 503:
+        with pytest.raises(ZofVerificationError):
+            await client(get).status(REPO, SHA, RUN)
+        return
+    receipt = await client(get).status(REPO, SHA, RUN)
+    assert receipt.status == "inconclusive" and receipt.bundle_sha256 == bundle["bundle_sha256"]
+    assert receipt.verification_run_id == ENGINE and receipt.ledger_entries == ()
 
 
 @pytest.mark.asyncio
@@ -442,6 +512,15 @@ async def test_unverifiable_without_bundle_keeps_existing_receipt(missing):
         "case-mismatch",
         "missing-amount",
         "absent-retry",
+        "unpaid",
+        "unsuccessful-retry",
+        "different-retry-charge",
+        "not-replayed",
+        "missing-replay",
+        "store-charge-mismatch",
+        "missing-store-charge",
+        "wrong-asserted-count",
+        "other-order-read",
         "unwitnessed",
         "no-target-log",
         "unsafe-id",
@@ -465,6 +544,25 @@ async def test_requires_run_revision_and_sealed_lost_response(fault):
         items[-1]["output"]["ledger"]["order1"][0]["charge_id"] = "email@example.test"
     if fault == "absent-retry":
         items[-1]["output"]["requests"][0]["attempts"].pop()
+    checkout, ledger_read = items[-1]["output"]["requests"]
+    if fault == "unpaid":
+        checkout["outcome"] = "unpaid"
+    if fault == "unsuccessful-retry":
+        checkout["attempts"][-1]["result"] = 503
+    if fault == "different-retry-charge":
+        checkout["attempts"][-1]["charge_id"] = "other-charge"
+    if fault == "not-replayed":
+        checkout["attempts"][-1]["replayed"] = False
+    if fault == "missing-replay":
+        del checkout["attempts"][-1]["replayed"]
+    if fault == "store-charge-mismatch":
+        items[-1]["assertions"][-1].update(actual=False, passed=False)
+    if fault == "missing-store-charge":
+        items[-1]["assertions"].pop()
+    if fault == "wrong-asserted-count":
+        items[-1]["assertions"][0]["actual"] = 2
+    if fault == "other-order-read":
+        ledger_read["path"] = "/api/lab/ledger?order_id=another"
     if fault == "too-many-charges":
         rows = items[-1]["output"]["ledger"]["order1"]
         rows.extend(dict(rows[0], charge_id=f"other-{i}") for i in range(16))
@@ -493,6 +591,8 @@ async def test_requires_run_revision_and_sealed_lost_response(fault):
             )
         if request.url.path.endswith("/evidence-bundle"):
             return sealed(encoded(bundle))
+        if request.url.path == PATH + "/artifacts/" + LOG:
+            return sealed(encoded(recorded_log()))
         return sealed(b"[]") if fault == "receipt-mismatch" else sealed(encoded(items))
 
     api = client(get)

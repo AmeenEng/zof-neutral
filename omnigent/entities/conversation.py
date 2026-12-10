@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from omnigent.entities.scheduled_task import ScheduledRunLogContext
@@ -16,6 +18,7 @@ from omnigent.inner.native_attachments import (
     reject_authored_framework_notices,
 )
 from omnigent.llms.adapters._content import redact_binary_payloads
+from omnigent.util.uuid import parse_uuid
 
 # Attachment markers the native executors prepend to prompt text
 # ("[Attached: /tmp/.../x.png]" from claude-native's _content_to_text,
@@ -733,6 +736,40 @@ class NativeToolData(BaseModel):
 
 
 ZOF_VERIFICATION_EVENT = "zof.verification"
+_LEGACY_RECEIPT_HEADER = re.compile(
+    r"Zof · (?:Passed|Failed|Inconclusive) — payment retry after a lost response\n\n"
+    r"`([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)` at `([0-9a-f]{40})`\n\nRun `arun_[0-9A-Z]{26}`\n\n"
+)
+_LEGACY_RECEIPT_FOOTER = re.compile(
+    r"\[View verification receipt\]\(#zof-receipt-([0-9a-f]{32})\)"
+)
+
+
+def zof_check_item_key(*parts: str) -> str:
+    """Derive the stable storage identifier for a posted-change verification item."""
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:32]
+
+
+def legacy_zof_receipt_link(
+    text: str, *, workspace_id: int, session_id: str, item_id: str, response_id: str
+) -> str | None:
+    """Match the historical receipt text and both IDs in its original storage scope."""
+    header = _LEGACY_RECEIPT_HEADER.match(text)
+    if header is None:
+        return None
+    footer = text[text.rfind("\n\n") + 2 :]
+    source = _LEGACY_RECEIPT_FOOTER.fullmatch(footer)
+    room = parse_uuid(session_id)
+    if source is None or room is None:
+        return None
+    key = zof_check_item_key(
+        "zof-check-v1", str(workspace_id), room, source[1], header[1], header[2]
+    )
+    if item_id == zof_check_item_key(key, "answer") and response_id == zof_check_item_key(
+        key, "result"
+    ):
+        return footer
+    return None
 
 
 class ResourceEventData(BaseModel):
@@ -1088,6 +1125,66 @@ class ConversationItem(BaseModel):
     # when an idempotent append found this item already persisted under its
     # ``stable_id``, so the caller can skip a duplicate's side effects.
     deduplicated: bool = Field(default=False, exclude=True)
+    _legacy_receipt_scope: tuple[int, str] | None = PrivateAttr(default=None)
+
+    def bind_legacy_receipt_scope(self, workspace_id: int, session_id: str) -> ConversationItem:
+        """Retain the storage scope needed to identify an old generated Zof reply."""
+        if (
+            isinstance(self.data, MessageData)
+            and self.data.role == "assistant"
+            and self.data.agent == "Zof"
+        ):
+            self._legacy_receipt_scope = (workspace_id, session_id)
+        return self
+
+    def _legacy_receipt_link(self, data: MessageData) -> str | None:
+        scope = self._legacy_receipt_scope
+        if (
+            scope is None
+            or self.created_by is not None
+            or self.status != "completed"
+            or len(data.content) != 1
+        ):
+            return None
+        block = data.content[0]
+        text = block.get("text")
+        if (
+            block.keys() != {"type", "text"}
+            or block["type"] != "output_text"
+            or not isinstance(text, str)
+        ):
+            return None
+        if data.model_dump(exclude={"content"}, exclude_none=True) != {
+            "role": "assistant",
+            "agent": "Zof",
+        }:
+            return None
+        workspace_id, room = scope
+        return legacy_zof_receipt_link(
+            text,
+            workspace_id=workspace_id,
+            session_id=room,
+            item_id=self.id,
+            response_id=self.response_id,
+        )
+
+    def for_room_api(self) -> ConversationItem:
+        """Project verification records for live, paginated and nested room responses."""
+        data = self.data
+        if isinstance(data, ResourceEventData) and data.event_type == ZOF_VERIFICATION_EVENT:
+            resource = data.resource or {}
+            if resource.keys() == {"terminal"} and isinstance(resource["terminal"], bool):
+                return self
+            terminal = resource.get("status") in ("passed", "failed", "inconclusive")
+            data = data.model_copy(update={"resource": {"terminal": terminal}})
+        elif isinstance(data, MessageData) and self._legacy_receipt_scope is not None:
+            link = self._legacy_receipt_link(data)
+            if link is None:
+                return self
+            data = data.model_copy(update={"content": [{"type": "output_text", "text": link}]})
+        else:
+            return self
+        return self.model_copy(update={"data": data})
 
     @model_validator(mode="after")
     def check_type_matches_data(self) -> ConversationItem:
@@ -1138,7 +1235,7 @@ class ConversationItem(BaseModel):
             "type": self.type,
             "status": self.status,
             "created_at": self.created_at,
-            **self.data.model_dump(exclude_none=True, by_alias=True),
+            **self.for_room_api().data.model_dump(exclude_none=True, by_alias=True),
             # created_by is present only for human-authored items;
             # omitted (not null) for agent/tool/system messages so the
             # two stay distinguishable, matching exclude_none above.

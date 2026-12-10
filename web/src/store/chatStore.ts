@@ -116,7 +116,7 @@ import { randomUUID } from "@/lib/randomUUID";
 import { provesNotDelivered } from "@/lib/sendRefusal";
 import { awaitReconnectDelay } from "@/lib/reconnectBackoff";
 import { describeSendFailure } from "@/lib/sendFailure";
-import { zofCheckKey } from "@/lib/zofVerification";
+import { zofCheckItemKey } from "@/lib/zofVerification";
 import { isRetryableRequestError, queryRetryDelay } from "@/lib/queryRetry";
 import { conversationRegistry, type ConversationEntry } from "./conversationRegistry";
 import {
@@ -9738,8 +9738,7 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
     case "zof_check_updated":
       if (sourceConversationId && queryClient) {
         void queryClient.invalidateQueries({
-          queryKey: zofCheckKey(sourceConversationId, event.sourceItemId),
-          exact: true,
+          queryKey: zofCheckItemKey(sourceConversationId, event.sourceItemId),
         });
       }
       return;

@@ -36,6 +36,7 @@ from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from tests._helpers.polling import poll_until_async
+from tests.server import test_zof_verification as evidence
 
 _REPO = "example/checkout"
 _COMMIT = "ab" * 20
@@ -178,7 +179,12 @@ async def test_authorized_check_is_recoverable_from_the_original_session(
     lost = await auth_client.post(url, headers=editor)
     assert lost.status_code == 503 and "upstream details" not in lost.text
     starter.side_effect = None
-    starts = await asyncio.gather(*(auth_client.post(url, headers=editor) for _ in range(2)))
+    async with aclosing(
+        session_stream.subscribe(session.id, ready_event={"type": "ready"})
+    ) as live:
+        await anext(live)
+        starts = await asyncio.gather(*(auth_client.post(url, headers=editor) for _ in range(2)))
+        pending_event = await asyncio.wait_for(anext(live), timeout=2)
     assert all(r.status_code == 200 and r.json()["status"] == "running" for r in starts)
     started = starts[0]
     assert started.json()["result_item_id"] is None
@@ -229,22 +235,391 @@ async def test_authorized_check_is_recoverable_from_the_original_session(
     observed = status.await_count
     assert (await auth_client.get(url, headers=viewer)).json() == responses[0].json()
     assert status.await_count == observed
+    ordinary = ResourceEventData(
+        event_type="session.resource.created",
+        resource_type="file",
+        resource_id="file-1",
+        resource={"name": "notes.txt"},
+    )
+    store.append(
+        session.id,
+        [NewConversationItem(type="resource_event", response_id=session.id, data=ordinary)],
+    )
+    monkeypatch.delenv("ZOF_VERIFICATION_URL")
     history = (await auth_client.get(f"/v1/sessions/{session.id}/items", headers=viewer)).json()[
         "data"
     ]
-    assert [item["type"] for item in history] == ["message", "resource_event", "resource_event"]
-    pending, terminal = history[1:]
-    assert pending["resource"]["status"] == "running"
+    _, pending, terminal, file_event = history
+    assert file_event["resource"] == {"name": "notes.txt"}
+    snapshot = await auth_client.get(f"/v1/sessions/{session.id}", headers=viewer)
+    assert snapshot.status_code == 200
+    nested = {item["id"]: item["data"] for item in snapshot.json()["items"]}
+    assert pending_event["type"] == event["type"] == "response.output_item.done"
+    assert pending_event["item"] == pending and event["item"] == terminal
+    for marker, done in [(pending, False), (terminal, True)]:
+        assert nested[marker["id"]]["resource"] == {"terminal": done}
+        assert marker == {
+            "id": marker["id"],
+            "response_id": marker["id"],
+            "created_at": marker["created_at"],
+            "type": "resource_event",
+            "status": "completed",
+            "event_type": ZOF_VERIFICATION_EVENT,
+            "resource_type": "zof_check",
+            "resource_id": posted.id,
+            "resource": {"terminal": done},
+        }
     assert terminal["id"] == receipt["result_item_id"] == terminal["response_id"]
-    assert event["type"] == "response.output_item.done" and event["item"] == terminal
-    assert terminal["event_type"] == ZOF_VERIFICATION_EVENT
-    assert terminal["resource_type"] == "zof_check" and terminal["resource_id"] == posted.id
     assert receipt["legacy_answer_item_id"] is None
-    assert terminal["resource"] == {
-        key: value for key, value in receipt.items() if value is not None
+    assert "evidence_validation" not in receipt
+    saved = store.get_item(session.id, terminal["id"])
+    assert saved is not None and isinstance(saved.data, ResourceEventData)
+    assert saved.data.resource == {
+        **{key: value for key, value in receipt.items() if value is not None},
+        "evidence_validation": "sealed-payment-retry/2",
     }
     assert "/private/bundle" not in str(terminal)
     assert store.list_items(other.id).data == []
+
+
+@pytest.mark.parametrize(
+    "case", ["sealed", "unqualified", "unavailable", "changed-bundle", "changed-engine", "revoked"]
+)
+async def test_historical_receipt_uses_current_evidence_for_its_original_run(
+    case: str, auth_client: httpx.AsyncClient, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    items, bundle = evidence.records(1 if case == "unqualified" else 2)
+    if case == "unqualified":
+        items[-1]["output"]["requests"][0]["attempts"][-1]["result"] = 503
+        bundle["manifest"][0]["sha256"] = evidence.hashed(evidence.encoded(items))
+    bundle["bundle_sha256"] = evidence.hashed(evidence.encoded(bundle))
+
+    def read(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        if case == "unavailable":
+            assert request.url.path == evidence.PATH
+            return httpx.Response(404)
+        if case == "revoked" and request.url.path == evidence.PATH + "/artifacts/" + evidence.LOG:
+            assert grants.revoke(reader, room.id)
+        return {
+            evidence.PATH: httpx.Response(
+                200, json=evidence.run_view("passed" if case == "unqualified" else "failed")
+            ),
+            evidence.PATH + "/evidence-bundle": evidence.sealed(evidence.encoded(bundle)),
+            evidence.PATH + "/artifacts/" + evidence.ART: evidence.sealed(evidence.encoded(items)),
+            evidence.PATH + "/artifacts/" + evidence.LOG: evidence.sealed(
+                evidence.encoded(evidence.recorded_log())
+            ),
+        }[request.url.path]
+
+    monkeypatch.setattr(ZofVerificationClient, "from_env", lambda: evidence.client(read))
+    store = SqlAlchemyConversationStore(db_uri)
+    room = store.create_conversation()
+    grants = SqlAlchemyPermissionStore(db_uri)
+    reader = "reader@example.test"
+    grants.ensure_user(reader)
+    grants.grant(reader, room.id, LEVEL_READ)
+    message = MessageData(
+        role="user",
+        content=[
+            {
+                "type": "input_text",
+                "text": f"https://github.com/{evidence.REPO}/commit/{evidence.SHA}",
+            }
+        ],
+    )
+    (posted,) = store.append(
+        room.id, [NewConversationItem(type="message", response_id=room.id, data=message)]
+    )
+    key = routes_zof_check._item_key(
+        "zof-check-v1",
+        str(current_workspace_id()),
+        room.id,
+        posted.id,
+        evidence.REPO,
+        evidence.SHA,
+    )
+    result_id = routes_zof_check._item_key(key, "result")
+    answer_id = routes_zof_check._item_key(key, "answer")
+    old = routes_zof_check.PostedCheck(
+        source_item_id=posted.id,
+        repo=evidence.REPO,
+        commit=evidence.SHA,
+        run_id=evidence.RUN,
+        status="passed",
+        verification_run_id="vr_" + "C" * 26 if case == "changed-engine" else evidence.ENGINE,
+        bundle_sha256="0" * 64 if case == "changed-bundle" else bundle["bundle_sha256"],
+        order_id="historical-order",
+        ledger_charges=1,
+        ledger_entries=(LedgerEntry("historical-charge", 500, "USD"),),
+    )
+    store.append(
+        room.id,
+        [
+            routes_zof_check._marker(result_id, old),
+            NewConversationItem(
+                stable_id=answer_id,
+                response_id=result_id,
+                type="message",
+                data=MessageData(
+                    role="assistant",
+                    agent="helper",
+                    content=[{"type": "output_text", "text": "Previous result"}],
+                ),
+            ),
+        ],
+    )
+    before = store.list_items(room.id).data
+    response = await auth_client.get(
+        f"/v1/sessions/{room.id}/items/{posted.id}/zof-check",
+        headers={"X-Forwarded-Email": reader},
+    )
+    assert store.list_items(room.id).data == before
+    assert "historical-order" not in response.text and "historical-charge" not in response.text
+    if case == "revoked":
+        assert response.status_code == 404 and "charge-0" not in response.text
+        return
+    assert response.status_code == 200
+    receipt = response.json()
+    assert (
+        receipt["source_item_id"],
+        receipt["run_id"],
+        receipt["result_item_id"],
+        receipt["legacy_answer_item_id"],
+    ) == (posted.id, evidence.RUN, result_id, answer_id)
+    if case == "sealed":
+        assert receipt["status"] == "failed" and receipt["duplicate_charges"] == 1
+        assert [entry["charge_id"] for entry in receipt["ledger_entries"]] == [
+            "charge-0",
+            "charge-1",
+        ]
+    else:
+        assert receipt["status"] == "inconclusive" and receipt["reason"]
+        assert receipt["order_id"] is None and receipt["ledger_entries"] == []
+        assert receipt["ledger_charges"] is None and receipt["duplicate_charges"] is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "generated",
+        "human",
+        "other-agent",
+        "different-answer-id",
+        "different-result-id",
+        "quoted-header",
+        "edited-footer",
+        "extra-block",
+    ],
+)
+async def test_history_projects_only_the_original_payment_reply(
+    case: str, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    with workspace_scope(17):
+        agent_id = generate_agent_id()
+        SqlAlchemyAgentStore(db_uri).create(
+            agent_id, name="helper", bundle_location="test:///bundle"
+        )
+        parent = store.create_conversation(agent_id=agent_id)
+        room = store.create_conversation(
+            agent_id=agent_id, kind="sub_agent", parent_conversation_id=parent.id
+        )
+        (source,) = store.append(
+            room.id,
+            [
+                NewConversationItem(
+                    type="message",
+                    response_id=room.id,
+                    data=MessageData(role="user", content=[{"type": "input_text", "text": _LINK}]),
+                )
+            ],
+        )
+        key = routes_zof_check._item_key("zof-check-v1", "17", room.id, source.id, _REPO, _COMMIT)
+        answer_id = routes_zof_check._item_key(key, "answer")
+        result_id = routes_zof_check._item_key(key, "result")
+        footer = f"[View verification receipt](#zof-receipt-{source.id})"
+        text = (
+            f"Zof · Failed — payment retry after a lost response\n\n`{_REPO}` at `{_COMMIT}`"
+            f"\n\nRun `{_RUN}`\n\nOrder `order-1`\n\nLedger charges: 2. Duplicate charges: 1."
+            "\n\nTotal charged: USD 2.14\n\n- Charge `charge-1` · USD 1.07"
+            f"\n- Charge `charge-2` · USD 1.07\n\n{footer}"
+        )
+        if case == "quoted-header":
+            text = "> " + text
+        if case == "edited-footer":
+            text += " (for discussion)"
+        content = [{"type": "output_text", "text": text}]
+        if case == "extra-block":
+            content.append({"type": "output_text", "text": "My own notes."})
+        reply = NewConversationItem(
+            type="message",
+            stable_id=None if case == "different-answer-id" else answer_id,
+            response_id=room.id if case == "different-result-id" else result_id,
+            data=MessageData(
+                role="user" if case == "human" else "assistant",
+                agent={"human": None, "other-agent": "helper"}.get(case, "Zof"),
+                content=content,
+            ),
+        )
+        (answer,) = store.append(room.id, [reply])
+        expected = [{"type": "output_text", "text": footer}] if case == "generated" else content
+        # A one-item page carries no companion marker from which to infer provenance.
+        page = await client.get(
+            f"/v1/sessions/{room.id}/items", params={"after": source.id, "limit": 1}
+        )
+        assert page.status_code == 200
+        (visible,) = page.json()["data"]
+        assert visible["id"] == answer.id and visible["content"] == expected
+        snapshot = await client.get(f"/v1/sessions/{room.id}")
+        assert snapshot.status_code == 200
+        assert (
+            next(
+                item["data"]["content"]
+                for item in snapshot.json()["items"]
+                if item["id"] == answer.id
+            )
+            == expected
+        )
+        saved = store.get_item(room.id, answer.id)
+        assert saved is not None and saved.to_api_dict()["content"] == expected
+        assert isinstance(saved.data, MessageData) and saved.data.content == content
+        children = await client.get(f"/v1/sessions/{parent.id}/child_sessions")
+        assert children.status_code == 200
+        preview = children.json()["data"][0]["last_message_preview"]
+        if case == "generated":
+            assert preview == footer
+        else:
+            assert preview.startswith(text.splitlines()[0])
+
+
+@pytest.mark.parametrize("cached", [False, True], ids=["awaited", "cached"])
+async def test_receipt_requires_read_access_at_disclosure(
+    cached: bool, auth_client: httpx.AsyncClient, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ZOF_VERIFICATION_URL", "https://verification.example.test")
+    monkeypatch.setenv("ZOF_VERIFICATION_TOKEN", "test-only")
+    monkeypatch.setenv("ZOF_VERIFICATION_REPO", _REPO)
+    store = SqlAlchemyConversationStore(db_uri)
+    grants = SqlAlchemyPermissionStore(db_uri)
+    room = store.create_conversation()
+    actor = "editor@example.test"
+    grants.ensure_user(actor)
+    grants.grant(actor, room.id, LEVEL_OWNER)
+    (source,) = store.append(
+        room.id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id=room.id,
+                data=MessageData(role="user", content=[{"type": "input_text", "text": _LINK}]),
+            )
+        ],
+    )
+    path = f"/v1/sessions/{room.id}/items/{source.id}/zof-check"
+    headers = {"X-Forwarded-Email": actor}
+    monkeypatch.setattr(ZofVerificationClient, "start", AsyncMock(return_value=_RUN))
+
+    async def finish(
+        self: ZofVerificationClient, repo: str, commit: str, run_id: str
+    ) -> VerificationReceipt:
+        if not cached:
+            assert grants.revoke(actor, room.id)
+        return VerificationReceipt(
+            run_id,
+            "passed",
+            repo,
+            commit,
+            order_id="saved-order",
+            ledger_entries=(LedgerEntry("saved-charge", 107, "USD"),),
+        )
+
+    monkeypatch.setattr(ZofVerificationClient, "status", finish)
+    if cached:
+        saved = await auth_client.post(path, headers=headers)
+        assert saved.status_code == 200
+        result_id = saved.json()["result_item_id"]
+        get_item = SqlAlchemyConversationStore.get_item
+
+        def read_then_revoke(
+            self: SqlAlchemyConversationStore, conversation_id: str, item_id: str
+        ) -> ConversationItem | None:
+            item = get_item(self, conversation_id, item_id)
+            if conversation_id == room.id and item_id == result_id:
+                assert grants.revoke(actor, room.id)
+            return item
+
+        with monkeypatch.context() as patch:
+            patch.setattr(SqlAlchemyConversationStore, "get_item", read_then_revoke)
+            response = await auth_client.get(path, headers=headers)
+    else:
+        response = await auth_client.post(path, headers=headers)
+
+    assert response.status_code == 404
+    assert "saved-order" not in response.text and "saved-charge" not in response.text
+    grants.grant(actor, room.id, LEVEL_READ)
+    restored = await auth_client.get(path, headers=headers)
+    assert restored.status_code == 200
+    assert restored.json()["order_id"] == "saved-order"
+    assert restored.json()["ledger_entries"] == [
+        {"charge_id": "saved-charge", "amount_cents": 107, "currency": "USD"}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("current_repo", "expected_status"),
+    [(None, 404), ("example/another", 404), (_REPO.upper(), 200)],
+    ids=["disabled", "changed", "same-repository"],
+)
+async def test_pending_receipt_requires_current_repository_at_disclosure(
+    current_repo: str | None,
+    expected_status: int,
+    client: httpx.AsyncClient,
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ZOF_VERIFICATION_URL", "https://verification.example.test")
+    monkeypatch.setenv("ZOF_VERIFICATION_TOKEN", "test-only")
+    monkeypatch.setenv("ZOF_VERIFICATION_REPO", _REPO)
+    store = SqlAlchemyConversationStore(db_uri)
+    room = store.create_conversation()
+    message = MessageData(role="user", content=[{"type": "input_text", "text": _LINK}])
+    (source,) = store.append(
+        room.id, [NewConversationItem(type="message", response_id=room.id, data=message)]
+    )
+    path = f"/v1/sessions/{room.id}/items/{source.id}/zof-check"
+    monkeypatch.setattr(ZofVerificationClient, "start", AsyncMock(return_value=_RUN))
+    status = AsyncMock(return_value=VerificationReceipt(_RUN, "running", _REPO, _COMMIT))
+    monkeypatch.setattr(ZofVerificationClient, "status", status)
+    assert (await client.post(path)).json()["status"] == "running"
+
+    def finish(repo: str, commit: str, run_id: str) -> VerificationReceipt:
+        if current_repo is None:
+            monkeypatch.delenv("ZOF_VERIFICATION_REPO")
+        else:
+            monkeypatch.setenv("ZOF_VERIFICATION_REPO", current_repo)
+        return VerificationReceipt(
+            run_id,
+            "passed",
+            repo,
+            commit,
+            order_id="recorded-order",
+            ledger_entries=(LedgerEntry("recorded-charge", 107, "USD"),),
+        )
+
+    status.side_effect = finish
+    response = await client.get(path)
+    assert response.status_code == expected_status
+    if expected_status == 200:
+        assert response.json()["order_id"] == "recorded-order"
+    else:
+        assert "recorded-order" not in response.text and "recorded-charge" not in response.text
+    monkeypatch.setenv("ZOF_VERIFICATION_REPO", _REPO)
+    restored = await client.get(path)
+    assert restored.status_code == 200 and restored.json()["ledger_entries"] == [
+        {"charge_id": "recorded-charge", "amount_cents": 107, "currency": "USD"}
+    ]
+    assert status.await_count == 2
 
 
 async def test_posts_after_viewers_leave_in_original_workspace(

@@ -100,6 +100,7 @@ from omnigent.entities import (
     SlashCommandData,
     parse_item_data,
 )
+from omnigent.entities.conversation import legacy_zof_receipt_link
 from omnigent.errors import ErrorCode, OmnigentError, StaleCursorError
 from omnigent.native.native_coding_agents import native_coding_agent_for_wrapper_label
 from omnigent.native.session_todos import validate_session_todos
@@ -960,6 +961,8 @@ def _fetch_search_snippets(
     rows = session.execute(
         select(
             SqlConversationItem.conversation_id,
+            SqlConversationItem.id,
+            SqlConversationItem.response_id,
             SqlConversationItem.search_text,
         ).join(
             earliest,
@@ -971,10 +974,18 @@ def _fetch_search_snippets(
         )
     ).all()
     out: dict[str, str] = {}
-    for conv_id, search_text in rows:
+    for conv_id, item_id, response_id, search_text in rows:
         if not search_text:
             continue
-        snippet = build_search_snippet(search_text, query)
+        # Match on the stored text, but excerpt only what this surface may display.
+        receipt_link = legacy_zof_receipt_link(
+            search_text,
+            workspace_id=workspace_id,
+            session_id=conv_id,
+            item_id=item_id,
+            response_id=response_id,
+        )
+        snippet = build_search_snippet(receipt_link or search_text, query)
         if snippet is not None:
             out[conv_id] = snippet
     return out
@@ -1127,7 +1138,7 @@ def _to_item(row: SqlConversationItem, data_json: str) -> ConversationItem:
         created_at=row.created_at,
         data=parse_item_data(item_type, json.loads(data_json), from_storage=True),
         created_by=row.created_by,
-    )
+    ).bind_legacy_receipt_scope(row.workspace_id, row.conversation_id)
 
 
 def _remap_item_file_references(
@@ -1191,6 +1202,7 @@ def _ranked_latest_message_items(conversation_ids: list[str]) -> Subquery:
     """
     return (
         select(
+            SqlConversationItem.workspace_id,
             SqlConversationItem.conversation_id,
             SqlConversationItem.id,
             SqlConversationItem.response_id,
@@ -4228,7 +4240,7 @@ class SqlAlchemyConversationStore(ConversationStore):
                         created_at=cast(int, values["created_at"]),
                         data=item.data,
                         created_by=item.created_by,
-                    )
+                    ).bind_legacy_receipt_scope(workspace_id, conversation_id)
                 )
                 if item.stable_id is not None:
                     batch_stable[item.stable_id] = persisted[-1]

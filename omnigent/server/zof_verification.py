@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
+PAYMENT_EVIDENCE_VALIDATION = "sealed-payment-retry/2"
 _CAPABILITY = "payments.idempotency"
 _AGENT = "idempotency-testing-agent"
 _RUNS = "/v1/standalone-runs"
@@ -43,6 +44,13 @@ class _TargetLog(BaseModel):
     source: str = Field(min_length=1)
     served_commit: str
     requests: list[_TargetRequest] = Field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _PaymentActivity:
+    checkout_status: int
+    ledger_path: str
+    ledger_status: int
 
 
 @dataclass(frozen=True)
@@ -271,21 +279,19 @@ class ZofVerificationClient:
                         reason="The evidence does not establish a payment check on this revision.",
                     )
                 results, witness = artifacts
-                items = _records(
-                    _read(
-                        await client.get(f"{path}/artifacts/{results['artifact_id']}"),
-                        sealed=True,
-                        expected=results["sha256"],
-                    )
-                )
-                payment = _payment_receipt(receipt, items, state)
-                if payment.status == "inconclusive":
+                response = await client.get(f"{path}/artifacts/{results['artifact_id']}")
+                if response.status_code in (404, 409, 410):
+                    return replace(receipt, reason="The sealed payment results are unavailable.")
+                items = _records(_read(response, sealed=True, expected=results["sha256"]))
+                payment, activity = _payment_receipt(receipt, items, state)
+                if activity is None:
                     return payment
                 response = await client.get(f"{path}/artifacts/{witness['artifact_id']}")
-                if _witnesses_commit(response, witness, commit):
+                if _witnesses_payment(response, witness, commit, activity):
                     return payment
                 return replace(
-                    receipt, reason="The target log does not verify the serving revision."
+                    receipt,
+                    reason="The target log does not verify this payment on the posted revision.",
                 )
         except httpx.HTTPError:
             raise ZofVerificationError("Verification could not be reached.") from None
@@ -399,7 +405,9 @@ def _sealed_ref(refs: list[dict], manifest: list[dict], media_type: str) -> dict
     return ref
 
 
-def _witnesses_commit(response: httpx.Response, ref: dict, commit: str) -> bool:
+def _witnesses_payment(
+    response: httpx.Response, ref: dict, commit: str, activity: _PaymentActivity
+) -> bool:
     if response.status_code in (404, 409, 410):
         return False
     response.raise_for_status()
@@ -410,14 +418,61 @@ def _witnesses_commit(response: httpx.Response, ref: dict, commit: str) -> bool:
     except (ZofVerificationError, ValidationError):
         return False
     # Dash names the artifact after the harness service, which can differ from the repository.
-    return log.served_commit == commit and ref.get("name") == f"{log.service}.target-log.json"
+    if log.served_commit != commit or ref.get("name") != f"{log.service}.target-log.json":
+        return False
+    # The two payment attempts are internal to one public checkout. The following ledger
+    # URL identifies its order. Both timestamps come from the target's own access log.
+    checkout = None
+    for request in log.requests:
+        if request.method == "POST" and request.path == "/api/checkout":
+            checkout = request
+        elif request.method == "GET" and request.path.partition("?")[0] == "/api/lab/ledger":
+            if (
+                checkout is not None
+                and checkout.status == activity.checkout_status
+                and checkout.time <= request.time
+                and request.path == activity.ledger_path
+                and request.status == activity.ledger_status
+            ):
+                return True
+            checkout = None
+    return False
+
+
+def _successful_status(status: Any) -> bool:
+    return type(status) is int and 200 <= status < 300
+
+
+def _payment_assertions_match(assertions: Any, charges: int) -> bool:
+    # The store's final order response is recorded in its assertion, separately from
+    # the successful internal retry. Multiple rows fail the single-charge assertions.
+    if not isinstance(assertions, list) or not all(isinstance(a, dict) for a in assertions):
+        return False
+    single = charges == 1
+    expected = {
+        "ledger.charges_for_order": (1, charges, single),
+        "store.outcome": ("paid", "paid", True),
+        "store.charge_is_the_ledger_charge": (True, single, single),
+    }
+    for name, facts in expected.items():
+        matches = [a for a in assertions if a.get("field") == name]
+        if len(matches) != 1:
+            return False
+        for key, fact in zip(("expected", "actual", "passed"), facts, strict=True):
+            value = matches[0].get(key)
+            if type(value) is not type(fact) or value != fact:
+                return False
+    return True
 
 
 def _payment_receipt(
     receipt: VerificationReceipt, items: list[dict], state: str
-) -> VerificationReceipt:
-    unknown = replace(
-        receipt, reason="The lost-response case has no conclusive, matching ledger evidence."
+) -> tuple[VerificationReceipt, _PaymentActivity | None]:
+    unknown = (
+        replace(
+            receipt, reason="The lost-response case has no conclusive, matching ledger evidence."
+        ),
+        None,
     )
     cases = [
         i
@@ -467,7 +522,8 @@ def _payment_receipt(
         ):
             return unknown
         entries.append(LedgerEntry(charge, cents, currency.upper()))
-    if len({entry.charge_id for entry in entries}) != len(entries):
+    charge_ids = {entry.charge_id for entry in entries}
+    if len(charge_ids) != len(entries):
         return unknown
     counts = (
         output.get("expected_charges"),
@@ -476,33 +532,50 @@ def _payment_receipt(
     )
     if any(type(n) is not int for n in counts) or counts != (1, len(rows), len(rows) - 1):
         return unknown
-    # The fixture logs both the lost response and the retry on one checkout.
+    ledger_path = f"/api/lab/ledger?order_id={order_id}"
     exchanges = [
         r
         for r in _records(output.get("requests", []))
-        if r.get("method") == "POST" and r.get("path") == "/api/checkout"
+        if (r.get("method"), r.get("path")) in (("POST", "/api/checkout"), ("GET", ledger_path))
     ]
-    if len(exchanges) != 1:
+    if len(exchanges) != 2 or [r["method"] for r in exchanges] != ["POST", "GET"]:
         return unknown
-    attempts = _records(exchanges[0].get("attempts", []))
+    checkout, ledger_read = exchanges
+    if not _successful_status(checkout.get("status")) or not _successful_status(
+        ledger_read.get("status")
+    ):
+        return unknown
+    attempts = _records(checkout.get("attempts", []))
+    passed = len(rows) == 1
     if (
         len(attempts) < 2
         or attempts[0].get("result") != "timeout"
-        or type(attempts[0].get("amount_cents")) is not int
-        or any(entry.amount_cents != attempts[0]["amount_cents"] for entry in entries)
-        or len({entry.currency for entry in entries}) != 1
-        or not any(
-            a.get("amount_cents") == attempts[0]["amount_cents"] and type(a.get("result")) is int
-            for a in attempts[1:]
+        or output.get("fault_observed") is False
+        or output.get("retry_observed") is False
+        or any(
+            type(a.get("amount_cents")) is not int or a["amount_cents"] != entries[0].amount_cents
+            for a in attempts
         )
+        or any(entry.amount_cents != entries[0].amount_cents for entry in entries)
+        or len({entry.currency for entry in entries}) != 1
+        or checkout.get("outcome") != "paid"
+        or not _successful_status(attempts[-1].get("result"))
     ):
         return unknown
-    passed = len(rows) == 1
+    for retry in attempts[1:]:
+        if _successful_status(retry.get("result")) and (
+            not isinstance(retry.get("charge_id"), str)
+            or retry["charge_id"] not in charge_ids
+            or (passed and retry.get("replayed") is not True)
+        ):
+            return unknown
     if case.get("status") != ("pass" if passed else "fail") or state != (
         "passed" if passed else "failed"
     ):
         return unknown
-    return replace(
+    if not _payment_assertions_match(case.get("assertions"), len(entries)):
+        return unknown
+    payment = replace(
         receipt,
         status="passed" if passed else "failed",
         ledger_charges=len(rows),
@@ -510,3 +583,4 @@ def _payment_receipt(
         order_id=order_id,
         ledger_entries=tuple(entries),
     )
+    return payment, _PaymentActivity(checkout["status"], ledger_path, ledger_read["status"])

@@ -1448,7 +1448,7 @@ function SideChatComposer({
       if (pending || starting || !isEditorLevel(session?.permissionLevel ?? null)) return;
       const submitted = useChatStore.getState().sideChatComposers[composerKey];
       setCommandNotice(null);
-      void startZofCheck(queryClient, childId, check.itemId).then(
+      void startZofCheck(queryClient, childId, check.itemId, check.repository).then(
         () => {
           if (useChatStore.getState().sideChatComposers[composerKey] === submitted)
             clearComposer(composerKey);

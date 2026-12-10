@@ -29,8 +29,13 @@ import contextlib
 import httpx
 import pytest
 
-from omnigent.entities.conversation import MessageData, NewConversationItem
+from omnigent.db.db_models import current_workspace_id
+from omnigent.db.utils import generate_agent_id
+from omnigent.entities.conversation import MessageData, NewConversationItem, zof_check_item_key
+from omnigent.server.auth import LEVEL_READ
+from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from tests.server.helpers import (
     create_test_session,
 )
@@ -214,6 +219,76 @@ async def test_list_sessions_search_snippet_on_content_match(
     assert "deployment" in by_id[conv_content]["search_snippet"].lower()
     # Title-only match: exclude_none drops the null field entirely.
     assert "search_snippet" not in by_id[conv_title]
+
+
+async def test_search_snippet_protects_generated_legacy_receipt_after_repo_switch(
+    auth_client: httpx.AsyncClient, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    grants = SqlAlchemyPermissionStore(db_uri)
+    reader = "reader@example.test"
+    grants.ensure_user(reader)
+    agent_id = generate_agent_id()
+    SqlAlchemyAgentStore(db_uri).create(agent_id, name="helper", bundle_location="test:///bundle")
+    room = store.create_conversation(agent_id=agent_id)
+    ordinary = store.create_conversation(agent_id=agent_id)
+    for session in (room, ordinary):
+        grants.grant(reader, session.id, LEVEL_READ)
+
+    repo, commit = "example/previous", "ab" * 20
+    monkeypatch.setenv("ZOF_VERIFICATION_URL", "https://verification.example.test")
+    monkeypatch.setenv("ZOF_VERIFICATION_TOKEN", "test-only")
+    monkeypatch.setenv("ZOF_VERIFICATION_REPO", repo)
+    link = f"https://github.com/{repo}/commit/{commit}"
+    post = NewConversationItem(
+        type="message",
+        response_id=room.id,
+        data=MessageData(role="user", content=[{"type": "input_text", "text": link}]),
+    )
+    (source,) = store.append(room.id, [post])
+    key = zof_check_item_key(
+        "zof-check-v1", str(current_workspace_id()), room.id, source.id, repo, commit
+    )
+    footer = f"[View verification receipt](#zof-receipt-{source.id})"
+    text = (
+        f"Zof · Passed — payment retry after a lost response\n\n`{repo}` at `{commit}`"
+        f"\n\nRun `arun_{'A' * 26}`\n\nOrder `archived-order`"
+        f"\n\nLedger charges: 1. Duplicate charges: 0.\n\n{footer}"
+    )
+    answer = NewConversationItem(
+        type="message",
+        stable_id=zof_check_item_key(key, "answer"),
+        response_id=zof_check_item_key(key, "result"),
+        data=MessageData(
+            role="assistant", agent="Zof", content=[{"type": "output_text", "text": text}]
+        ),
+    )
+    store.append(room.id, [answer])
+    # An ordinary message discussing the exact same text keeps its own snippet.
+    store.append(
+        ordinary.id, [answer.model_copy(update={"stable_id": None, "response_id": ordinary.id})]
+    )
+    monkeypatch.setenv("ZOF_VERIFICATION_REPO", "example/current")
+    headers = {"X-Forwarded-Email": reader}
+    denied = await auth_client.get(
+        f"/v1/sessions/{room.id}/items/{source.id}/zof-check", headers=headers
+    )
+    assert denied.status_code == 400 and "configured repository" in denied.text
+
+    previews = {}
+    for term in ("Passed", "archived-order", "View verification receipt"):
+        response = await auth_client.get(
+            "/v1/sessions", params={"search_query": term}, headers=headers
+        )
+        assert response.status_code == 200
+        matches = {entry["id"]: entry for entry in response.json()["data"]}
+        assert term in matches[ordinary.id]["search_snippet"]
+        previews[term] = matches[room.id].get("search_snippet")
+    assert previews == {
+        "Passed": None,
+        "archived-order": None,
+        "View verification receipt": footer,
+    }
 
 
 # ── DELETE /v1/sessions/{conversation_id} ─────────────────────

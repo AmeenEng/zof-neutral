@@ -4502,7 +4502,7 @@ function ComposerImpl(
         return;
       const sourceSession = composerSessionId;
       setCommandError(null);
-      void startZofCheck(queryClient, sourceSession, check.itemId).then(
+      void startZofCheck(queryClient, sourceSession, check.itemId, check.repository).then(
         () => {
           if (
             useChatStore.getState().conversationId !== sourceSession ||

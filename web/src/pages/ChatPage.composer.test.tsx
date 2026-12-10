@@ -7413,7 +7413,9 @@ describe("Composer reply quotes", () => {
     render(<Composer {...props} ref={ref} />);
     const request = vi
       .spyOn(identity, "authenticatedFetch")
-      .mockResolvedValue(Response.json({ status: "running", source_item_id: "stored-item" }));
+      .mockResolvedValue(
+        Response.json({ status: "running", repo: "demo/payments", source_item_id: "stored-item" }),
+      );
     fireEvent.change(textarea(), { target: { value: "@Zof, check this" } });
     fireEvent.keyDown(textarea(), { key: "Enter" });
     expect(screen.getByText(/Select a posted change/)).toBeTruthy();
@@ -11808,9 +11810,13 @@ describe("Composer reply quotes in the CodeMirror editor", () => {
     });
     const props = composerProps();
     const { ref } = await renderEditor(props);
-    const request = vi
-      .spyOn(identity, "authenticatedFetch")
-      .mockResolvedValue(Response.json({ status: "running", source_item_id: "stored-cm-item" }));
+    const request = vi.spyOn(identity, "authenticatedFetch").mockResolvedValue(
+      Response.json({
+        status: "running",
+        repo: "demo/payments",
+        source_item_id: "stored-cm-item",
+      }),
+    );
     onTestFinished(() => request.mockRestore());
     act(() => ref.current?.appendReplyQuote("A labeled commit", "stored-cm-item"));
     type("@Zof, check this");

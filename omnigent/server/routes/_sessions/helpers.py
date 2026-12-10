@@ -12701,10 +12701,11 @@ def _latest_message_preview(
         ``"I'll search the codebase for references…"``, or ``None``.
     """
     for item in items:
-        if not isinstance(item.data, MessageData) or item.data.is_meta:
+        data = item.for_room_api().data
+        if not isinstance(data, MessageData) or data.is_meta:
             continue
         parts: list[str] = []
-        for block in item.data.content:
+        for block in data.content:
             block_type = block.get("type")
             text = block.get("text")
             if block_type == "input_text" and isinstance(text, str):

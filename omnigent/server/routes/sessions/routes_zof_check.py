@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 import re
 from collections.abc import Coroutine
 from typing import Any, Literal, TypeVar
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from omnigent.db.db_models import current_workspace_id
 from omnigent.entities import ConversationItem, MessageData, NewConversationItem, ResourceEventData
 from omnigent.entities.conversation import ZOF_VERIFICATION_EVENT
+from omnigent.entities.conversation import zof_check_item_key as _item_key
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.runtime import session_stream
 from omnigent.server import zof_verification
@@ -59,6 +58,7 @@ class PostedCheck(BaseModel):
     order_id: str | None = None
     ledger_entries: tuple[zof_verification.LedgerEntry, ...] = ()
     reason: str | None = None
+    evidence_validation: str | None = Field(default=None, exclude=True)
 
 
 def _revision(item: ConversationItem, repository: str) -> str:
@@ -80,11 +80,10 @@ def _revision(item: ConversationItem, repository: str) -> str:
     )
 
 
-def _item_key(*parts: str) -> str:
-    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:32]
-
-
 def _marker(key: str, check: PostedCheck) -> NewConversationItem:
+    resource = check.model_dump(mode="json", exclude_none=True)
+    if check.evidence_validation is not None:
+        resource["evidence_validation"] = check.evidence_validation
     return NewConversationItem(
         stable_id=key,
         response_id=key,
@@ -93,7 +92,7 @@ def _marker(key: str, check: PostedCheck) -> NewConversationItem:
             event_type=ZOF_VERIFICATION_EVENT,
             resource_type="zof_check",
             resource_id=check.source_item_id,
-            resource=check.model_dump(mode="json", exclude_none=True),
+            resource=resource,
         ),
     )
 
@@ -132,6 +131,63 @@ def _read_marker(
     raise OmnigentError(
         "This check's saved record does not match the posted change.", code=ErrorCode.CONFLICT
     )
+
+
+def _from_receipt(
+    original: PostedCheck,
+    receipt: zof_verification.VerificationReceipt,
+    result_item_id: str | None,
+) -> PostedCheck:
+    return PostedCheck(
+        source_item_id=original.source_item_id,
+        repo=original.repo,
+        commit=original.commit,
+        run_id=original.run_id,
+        status=receipt.status,
+        result_item_id=result_item_id,
+        legacy_answer_item_id=original.legacy_answer_item_id,
+        verification_run_id=receipt.verification_run_id,
+        bundle_sha256=receipt.bundle_sha256,
+        ledger_charges=receipt.ledger_charges,
+        duplicate_charges=receipt.duplicate_charges,
+        order_id=receipt.order_id,
+        ledger_entries=receipt.ledger_entries,
+        reason=receipt.reason,
+        evidence_validation=zof_verification.PAYMENT_EVIDENCE_VALIDATION
+        if receipt.status in ("passed", "failed")
+        else None,
+    )
+
+
+async def _revalidate_historical(check: PostedCheck) -> PostedCheck:
+    if (
+        check.status not in ("passed", "failed")
+        or check.evidence_validation == zof_verification.PAYMENT_EVIDENCE_VALIDATION
+    ):
+        return check
+    try:
+        receipt = await zof_verification.ZofVerificationClient.from_env().status(
+            check.repo, check.commit, check.run_id
+        )
+    except zof_verification.ZofVerificationError:
+        receipt = None
+    if (
+        receipt is None
+        or receipt.status == "running"
+        or (
+            check.verification_run_id is not None
+            and check.verification_run_id != receipt.verification_run_id
+        )
+        or (check.bundle_sha256 is not None and check.bundle_sha256 != receipt.bundle_sha256)
+    ):
+        receipt = zof_verification.VerificationReceipt(
+            check.run_id,
+            "inconclusive",
+            check.repo,
+            check.commit,
+            reason="The evidence for this saved check could not be verified.",
+        )
+    return _from_receipt(check, receipt, check.result_item_id)
 
 
 def _publish(session_id: str, item: ConversationItem) -> None:
@@ -181,21 +237,7 @@ def register_zof_check_routes(
         receipt = await client.status(running.repo, running.commit, running.run_id)
         if receipt.status == "running":
             return running
-        check = PostedCheck(
-            source_item_id=running.source_item_id,
-            repo=running.repo,
-            commit=running.commit,
-            run_id=running.run_id,
-            status=receipt.status,
-            result_item_id=done_key,
-            verification_run_id=receipt.verification_run_id,
-            bundle_sha256=receipt.bundle_sha256,
-            ledger_charges=receipt.ledger_charges,
-            duplicate_charges=receipt.duplicate_charges,
-            order_id=receipt.order_id,
-            ledger_entries=receipt.ledger_entries,
-            reason=receipt.reason,
-        )
+        check = _from_receipt(running, receipt, done_key)
         (marker,) = await asyncio.to_thread(store.append, session_id, [_marker(done_key, check)])
         saved = _read_marker(marker, key, running.source_item_id, running.repo, running.commit)
         _publish(session_id, marker)
@@ -252,13 +294,21 @@ def register_zof_check_routes(
         if canonical_session is None or canonical_item is None:
             raise OmnigentError("Posted change not found.", code=ErrorCode.NOT_FOUND)
         session_id, item_id = canonical_session, canonical_item
+        user_id = get_user_id(request, auth)
         await require_access(
-            get_user_id(request, auth),
-            session_id,
-            LEVEL_EDIT if start else LEVEL_READ,
-            permissions,
-            store,
+            user_id, session_id, LEVEL_EDIT if start else LEVEL_READ, permissions, store
         )
+        check = await resolve_check(session_id, item_id, repo, start=start)
+        check = await _revalidate_historical(check)
+        await require_access(user_id, session_id, LEVEL_READ, permissions, store)
+        current_repo = zof_verification.verification_repository()
+        if current_repo is None or current_repo.lower() != check.repo.lower():
+            raise OmnigentError("Posted change not found.", code=ErrorCode.NOT_FOUND)
+        return check
+
+    async def resolve_check(
+        session_id: str, item_id: str, repo: str, *, start: bool
+    ) -> PostedCheck:
         source = await asyncio.to_thread(store.get_item, session_id, item_id)
         if source is None:
             raise OmnigentError("Posted change not found.", code=ErrorCode.NOT_FOUND)
