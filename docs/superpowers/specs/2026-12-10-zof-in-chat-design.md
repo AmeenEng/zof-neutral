@@ -53,8 +53,8 @@ One small Python module, `omnigent/zof/copilot_client.py`, used by both A and B.
 - Calls the Copilot Service (`dash-prod/services/copilot`):
   `POST {ZOF_COPILOT_URL}/api/v1/chat` (SSE stream) for A, `/api/v1/chat/sync`
   (JSON) for B.
-- Body: `{ conversationId, message, context }`. `conversationId` is the Neutral
-  session id, prefixed `neutral:`, so Zof keeps per-chat history.
+- Body: `{ conversationId, message, context }`. The Neutral session ID, prefixed
+  `neutral:`, identifies the room. Neutral supplies its authorized history.
 - Headers: `x-zof-service-token` (from `ZOF_COPILOT_SERVICE_TOKEN`),
   `x-zof-tenant-id` (from `ZOF_TENANT_ID`, a single Zof company for now),
   `x-zof-actor-id` (the Neutral user id), and `x-zof-correlation-id`.
@@ -81,17 +81,14 @@ One small Python module, `omnigent/zof/copilot_client.py`, used by both A and B.
 
 - Function tool `ask_zof(request: str, diff: str | None, files: list[str] | None)`,
   using the shared client's sync call.
-- Available to every agent on the server. The tool description tells agents to call
+- Available on the supported chat paths described under F2. The tool description tells agents to call
   it when the user writes `@zof` or asks Zof for something, and to pass the current
   `git diff` when the request is a review.
-- **To check first:** native harnesses (Claude Code and Codex TUIs) take MCP servers
-  rather than Python function tools. If a function tool can't reach them, expose
-  `ask_zof` as an MCP server the server attaches to every session (see
-  `examples/mcp-registry/`). Pick whichever one mechanism reaches both kinds.
+- The SDK tool and native MCP relay use the same authenticated server route.
 
 ### 4. Zof look
 
-- `branding:` block in the server config (`deploy/docker/config.yaml`):
+- `branding:` block in the pilot config (`deploy/azure/config.yaml`):
   `app_name: "Zof"`, `server_name: "Zof"`, `heading`, logos from dash-prod
   `public/brand/` (`zof-logo-dark.png`, `zof-logo-white.png`, `zof-x.png`), and a
   favicon. SVG isn't accepted, so use PNG.
@@ -118,10 +115,8 @@ One small Python module, `omnigent/zof/copilot_client.py`, used by both A and B.
   `ZOF_COPILOT_SERVICE_TOKEN`, `ZOF_TENANT_ID`, model keys.
 - Run Neutral in the same Azure network as the Copilot Service, so it calls the
   service privately and the service stays off the public internet.
-- **To check first:** where agent sessions run on a deployed server (in the
-  server container, on a user's registered laptop through `omnigent host`, or in a
-  managed sandbox). The Zof agent needs no machine because it's only an HTTP call.
-  Claude and Codex agents need one.
+- The pilot dispatches agent sessions to a registered host. Direct Zof uses
+  that host for turn dispatch and the API for its Copilot request.
 
 ## Phase 2: true `@zof` in the thread (C)
 
@@ -151,3 +146,45 @@ build pipeline details.
 - The Zof company (tenant) id Neutral should act as.
 - An Azure resource group and the deploy permissions for it, following the console's
   release process (claim on the board before any deploy).
+
+## Implementation findings
+
+### F1 — who is speaking and what the room remembers
+
+A fresh browser sign-in enables advisory chat. Neutral records the sender and
+the saved input when it forwards the turn to its registered host. The host
+calls the server with the room and input IDs. The server verifies the bound
+host, active input, account and current edit access before calling Copilot and
+before releasing the reply. A second person can queue a question while the
+first answer is streaming. People signed in before the update need to sign in
+again to use Zof.
+
+Copilot stores history for conversation IDs that its conversation API issues to
+a tenant and actor. The chat endpoint reads the latest message and does not
+consume a caller-supplied transcript. Neutral keeps the stable room ID on the
+wire and quotes recent visible user and assistant turns in the message it sends.
+The current question takes priority within the 8,000 UTF-16-unit limit.
+
+### F2 — asking Zof from another agent
+
+The Claude SDK tool and Codex Native MCP relay use
+`POST /v1/sessions/{session_id}/mcp`. The relay carries the turn identity
+outside the model-supplied arguments. The server checks the editor's access,
+applies the tool policies and supplies the service credential. For Codex
+Native, the server also compares the delivery ID that was sent with the
+independent ID echoed by the native conversation. A tool response includes
+the advisory notice. Verification of a posted change has its own endpoint.
+
+The current Claude Native terminal accepts a paste and assigns its own
+transcript ID. Two people can type identical text. The terminal therefore
+omits the advisory tool until it can tie an input to the signed-in sender.
+Claude SDK supports advisory review with an authenticated saved input.
+
+### F3 — pilot execution host
+
+The pilot image runs the API on port 8000. Each invited user needs a compatible
+registered host for direct Zof, Claude and Codex chat. The host connects to the
+API over the runner tunnel. Native sessions also need their CLI and workspace
+on that host. Only the API receives the Copilot credential and reaches its
+private endpoint. The deployment and invitation checks are in
+[`deploy/azure/README.md`](../../../deploy/azure/README.md).
