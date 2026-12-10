@@ -275,6 +275,51 @@ def accounts_app(tmp_path, db_uri, monkeypatch):
     )
 
 
+async def _shared_advisory_room(client, db_uri, harness, editors):
+    from omnigent.server.accounts_store import SqlAlchemyAccountStore
+    from omnigent.server.auth import LEVEL_EDIT
+    from omnigent.server.passwords import hash_password
+    from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+    from tests.server.integration.test_accounts_auth_e2e import _cookie_header, _login
+    from tests.server.integration.test_sessions_attribution import _bind_runner
+
+    owner = "admin"
+    cookies = {owner: _cookie_header(await _login(client, owner, "admin-pw-12345"))}
+    for editor in editors:
+        password = "editor-fixture-password"
+        SqlAlchemyAccountStore(db_uri).create_user_with_password(editor, hash_password(password))
+        cookies[editor] = _cookie_header(await _login(client, editor, password))
+    login = await client.post(
+        "/auth/login",
+        json={"username": owner, "password": "admin-pw-12345", "issue_refresh": True},
+    )
+    login.raise_for_status()
+    metadata: dict[str, Any] = {"title": "Advisory test"}
+    if harness.endswith("-native"):
+        wrapper = "claude-code-native-ui" if harness == "claude-native" else "codex-native-ui"
+        metadata["labels"] = {"omnigent.ui": "terminal", "omnigent.wrapper": wrapper}
+    bundle = build_agent_bundle(
+        "advisory-test", executor={"type": "omnigent", "config": {"harness": harness}}
+    )
+    created = await client.post(
+        "/v1/sessions",
+        headers=cookies[owner],
+        data={"metadata": json.dumps(metadata)},
+        files={"bundle": ("agent.tar.gz", bundle, "application/gzip")},
+    )
+    created.raise_for_status()
+    sid = created.json()["session_id"]
+    permissions = SqlAlchemyPermissionStore(db_uri)
+    for editor in editors:
+        permissions.grant(editor, sid, LEVEL_EDIT)
+    client.cookies.clear()
+    return (
+        sid,
+        cookies,
+        {"Authorization": f"Bearer {login.json()['token']}", **_bind_runner(db_uri, sid)},
+    )
+
+
 @pytest.mark.parametrize("harness", ["claude-sdk", "claude-native", "codex-native"])
 async def test_ask_zof_bound_forward_checks_current_actor_and_edit_on_release(
     accounts_app,
@@ -286,56 +331,22 @@ async def test_ask_zof_bound_forward_checks_current_actor_and_edit_on_release(
 
     from omnigent.runner.app import _sdk_zof_item
     from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_runner_id
-    from omnigent.server.accounts_store import SqlAlchemyAccountStore
     from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
-    from omnigent.server.passwords import hash_password
     from omnigent.server.zof_turn import finish_zof_turn
     from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
     from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
     from omnigent.zof import ask_zof
     from omnigent.zof.copilot_client import ADVISORY_NOTICE
     from tests.server.helpers import install_recording_runner
-    from tests.server.integration.test_sessions_attribution import _bind_runner
 
     monkeypatch.setenv("ZOF_COPILOT_URL", "https://copilot.example.test")
     monkeypatch.setenv("ZOF_TENANT_ID", "example-tenant")
     owner, editor = "admin", "editor@example.test"
-    password = "editor-fixture-password"
-    SqlAlchemyAccountStore(db_uri).create_user_with_password(editor, hash_password(password))
-    cookies = {}
-    for actor, pw in ((owner, "admin-pw-12345"), (editor, password)):
-        login = accounts_app.post("/auth/login", json={"username": actor, "password": pw})
-        login.raise_for_status()
-        cookies[actor] = {"cookie": f"ap_session={login.cookies['ap_session']}"}
-    host_login = accounts_app.post(
-        "/auth/login",
-        json={"username": owner, "password": "admin-pw-12345", "issue_refresh": True},
-    )
-    host_login.raise_for_status()
+    native = harness.endswith("-native")
     transport = httpx.ASGITransport(app=accounts_app.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-        bundle = build_agent_bundle(
-            "advisory-test", executor={"type": "omnigent", "config": {"harness": harness}}
-        )
-        native = harness.endswith("-native")
-        metadata: dict[str, Any] = {"title": "Advisory test"}
-        if native:
-            wrapper = "claude-code-native-ui" if harness == "claude-native" else "codex-native-ui"
-            metadata["labels"] = {"omnigent.ui": "terminal", "omnigent.wrapper": wrapper}
-        created = await client.post(
-            "/v1/sessions",
-            data={"metadata": json.dumps(metadata)},
-            files={"bundle": ("agent.tar.gz", bundle, "application/gzip")},
-            headers=cookies[owner],
-        )
-        created.raise_for_status()
-        sid = created.json()["session_id"]
-        headers = {
-            "Authorization": f"Bearer {host_login.json()['token']}",
-            **_bind_runner(db_uri, sid),
-        }
+        sid, cookies, headers = await _shared_advisory_room(client, db_uri, harness, [editor])
         permissions = SqlAlchemyPermissionStore(db_uri)
-        permissions.grant(editor, sid, LEVEL_EDIT)
         turns: list[dict[str, Any]] = []
         acknowledge = True
 
@@ -599,3 +610,163 @@ async def test_ask_zof_bound_forward_checks_current_actor_and_edit_on_release(
             disabled_turn = next(turn for turn in reversed(turns) if turn.get("type") == "message")
             assert not disabled_turn.get("ask_zof_available")
             assert len(calls) == expected_calls
+
+
+async def test_claude_sdk_advisory_diff_belongs_to_the_saved_editor(
+    accounts_app, db_uri, tmp_path, monkeypatch
+):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    import claude_agent_sdk as sdk
+    from mcp.types import CallToolRequest, CallToolRequestParams
+
+    from omnigent.harness_plugins import harness_modules
+    from omnigent.runner import create_runner_app
+    from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_runner_id
+    from omnigent.runtime.harnesses._runner import _load_harness_app
+    from omnigent.server.routes._sessions.orchestration import _relay_runner_stream_once
+    from omnigent.spec.types import AgentSpec, ExecutorSpec
+    from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+    from omnigent.zof.copilot_client import ADVISORY_NOTICE
+    from tests._helpers.providers import isolate_provider_resolution
+    from tests.inner.test_claude_sdk_executor import _SDKClient
+    from tests.runner.conftest import (
+        _drain_session_event_queue,
+        _FakeProcessManager,
+        _runner_client,
+        _spec_resolver_returning,
+    )
+    from tests.runner.test_runner_dispatch import _await_bg_turn_task
+    from tests.server.integration.test_native_model_change_failures import _tunneled_runner
+
+    editor, peer = "first@example.test", "second@example.test"
+    prompt = "@zof review the greeting change"
+    diff = "--- a/greeting.txt\n+++ b/greeting.txt\n@@ -1 +1 @@\n-Hello red\n+Hello blue\n"
+    arguments = {"request": prompt, "diff": diff}
+    rpc = _jsonrpc("tools/call", params={"name": "ask_zof", "arguments": arguments})
+    host_helper = "fixture-host-credential"
+    isolate_provider_resolution(monkeypatch, tmp_path / "providers")
+    monkeypatch.setenv("HARNESS_CLAUDE_SDK_API_KEY_HELPER", host_helper)
+    monkeypatch.setenv("ZOF_COPILOT_URL", "https://copilot.example.test")
+    monkeypatch.setenv("ZOF_TENANT_ID", "example-tenant")
+    monkeypatch.setattr("omnigent.inner.claude_sdk_executor._find_system_claude", lambda: None)
+    monkeypatch.setattr(
+        "omnigent.onboarding.ambient.claude_code_managed_mcp_present", lambda: False
+    )
+    sdk_results = []
+
+    class Model(_SDKClient):
+        async def receive_response(self):
+            assert json.loads(self.options.settings)["apiKeyHelper"] == host_helper
+            server = self.options.mcp_servers["omnigent"]["instance"]
+            call = CallToolRequest(
+                method="tools/call", params=CallToolRequestParams(**rpc["params"])
+            )
+            result = (await server.request_handlers[CallToolRequest](call)).root
+            sdk_results.append(result)
+            yield sdk.ResultMessage("success", 0, 0, False, 1, "fixture", result="Done")
+
+    monkeypatch.setattr(sdk, "ClaudeSDKClient", Model)
+    reached_provider, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def copilot(settings, **kwargs):
+        calls.append(kwargs)
+        reached_provider.set()
+        await release.wait()
+        return "Fixture advice"
+
+    monkeypatch.setattr("omnigent.zof.ask_zof.chat_sync", copilot)
+    store = SqlAlchemyConversationStore(db_uri)
+    transport = httpx.ASGITransport(app=accounts_app.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://room") as browser:
+        sid, cookies, headers = await _shared_advisory_room(
+            browser, db_uri, "claude-sdk", [editor, peer]
+        )
+        rid = token_bound_runner_id(headers[RUNNER_TUNNEL_TOKEN_HEADER])
+        monkeypatch.setattr(accounts_app.app.state, "tunnel_registry", {rid: object()})
+        monkeypatch.setattr(
+            "omnigent.server.routes.sessions._ensure_runner_relay_ready", AsyncMock()
+        )
+        app = _load_harness_app("claude-sdk", harness_modules()["claude-sdk"], sid)
+        spec = AgentSpec(
+            spec_version=1,
+            executor=ExecutorSpec(type="omnigent", config={"harness": "claude-sdk"}),
+        )
+        async with (
+            app.router.lifespan_context(app),
+            _tunneled_runner(app) as (stream, _),
+            _runner_client(app) as harness,
+            httpx.AsyncClient(
+                transport=transport, base_url="http://room", headers=headers
+            ) as host,
+        ):
+            # ASGITransport buffers SSE until completion. Stream on the in-memory tunnel
+            # while delivering the runner's tool results over the mounted harness endpoint.
+            monkeypatch.setattr(harness, "stream", stream.stream)
+            runner = create_runner_app(
+                process_manager=_FakeProcessManager(harness),
+                spec_resolver=await _spec_resolver_returning(spec),
+                server_client=host,
+            )
+            async with _runner_client(runner) as runner_http:
+                monkeypatch.setattr(
+                    "omnigent.server.routes.sessions._get_runner_client",
+                    AsyncMock(return_value=runner_http),
+                )
+                base = f"/v1/sessions/{sid}"
+                sent = await browser.post(
+                    f"{base}/events",
+                    headers=cookies[editor],
+                    json={
+                        "type": "message",
+                        "data": {
+                            "role": "user",
+                            "content": [{"type": "input_text", "text": prompt}],
+                        },
+                    },
+                )
+                assert sent.status_code == 202, sent.text
+                item_id = sent.json()["item_id"]
+                assert store.get_item(sid, item_id).created_by == editor
+
+                async def refuse_peer_replay():
+                    replay = await browser.post(
+                        f"{base}/mcp",
+                        headers={**cookies[peer], "X-Omnigent-Input-Item-Id": item_id},
+                        json=rpc,
+                    )
+                    assert replay.status_code == 403
+                    assert "Fixture advice" not in replay.text and len(calls) == 1
+
+                try:
+                    await asyncio.wait_for(reached_provider.wait(), timeout=10)
+                    await refuse_peer_replay()
+                finally:
+                    release.set()
+                await _await_bg_turn_task(sid)
+                assert calls == [
+                    {
+                        "conversation_id": f"neutral:{sid}",
+                        "actor_id": editor,
+                        "message": f"{prompt}\n\n--- diff ---\n{diff}",
+                        "context": {"source": "zof-neutral", "via": "ask_zof"},
+                    }
+                ]
+                [result] = sdk_results
+                assert not result.isError and "Fixture advice" in result.content[0].text
+                assert ADVISORY_NOTICE in result.content[0].text
+
+                events = _drain_session_event_queue(runner.state.session_event_queues[sid])
+                completed = [e for e in events if e["type"] == "response.completed"]
+                assert [e["zof_finished_item"] for e in completed] == [item_id]
+                receipt = "".join("data: " + json.dumps(e) + "\n\n" for e in completed)
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(
+                        lambda _: httpx.Response(200, text=receipt + "data: [DONE]\n\n")
+                    ),
+                    base_url="http://runner",
+                ) as replay:
+                    await _relay_runner_stream_once(sid, replay, store, runner_id=rid)
+                await refuse_peer_replay()
