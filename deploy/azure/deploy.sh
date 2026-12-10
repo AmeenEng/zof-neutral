@@ -13,7 +13,7 @@ done
 cipher=${OMNIGENT_CREDENTIAL_CIPHER:-}
 console_origin=${ZOF_CONSOLE_ORIGIN:-}
 if [[ -n $cipher || -n $console_origin ]]; then
-    [[ $cipher == vault || $cipher == kms ]] || die 'Set OMNIGENT_CREDENTIAL_CIPHER to vault or kms for workspace sign-in'
+    [[ $cipher == vault || $cipher == kms || $cipher == azure ]] || die 'Set OMNIGENT_CREDENTIAL_CIPHER to vault, kms, or azure for workspace sign-in'
     python3 - <<'PY'
 import os
 from urllib.parse import urlsplit
@@ -29,6 +29,15 @@ except ValueError:
 if not valid:
     raise SystemExit("Set ZOF_CONSOLE_ORIGIN to the bare HTTPS origin of the trusted Console")
 PY
+fi
+grant_identity=
+grant_client_id=
+if [[ $cipher == azure ]]; then
+    [[ ${AZ_GRANT_IDENTITY_NAME:-} =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{2,127}$ ]] || die 'Set AZ_GRANT_IDENTITY_NAME to the dedicated managed identity name'
+    shopt -s nocasematch
+    [[ $AZ_GRANT_IDENTITY_NAME != "$AZ_IDENTITY_NAME" ]] || die 'The grant identity must be separate from the image and startup-secret identity'
+    shopt -u nocasematch
+    [[ ${AZ_GRANT_KEY_ID:-} =~ ^https://([a-z][a-z0-9-]{1,22}[a-z0-9])\.vault\.azure\.net/keys/[a-zA-Z0-9-]{1,127}$ && ${BASH_REMATCH[1]} != *--* ]] || die 'Set AZ_GRANT_KEY_ID to a versionless Azure Key Vault key URL'
 fi
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 sha=$(git -C "$root" rev-parse HEAD)
@@ -60,6 +69,14 @@ subnet=$(lookup "$AZ_COPILOT_VNET_ID/subnets/pilot" containerapp env show "${env
 exposure=$(lookup public containerapp env show "${env_args[@]}" --query "((properties.vnetConfiguration.internal == \`true\` || properties.publicNetworkAccess == 'Disabled') && 'private') || 'public'")
 domain=$(lookup 'apps.example.invalid' containerapp env show "${env_args[@]}" --query properties.defaultDomain)
 identity=$(lookup "$base/Microsoft.ManagedIdentity/userAssignedIdentities/$AZ_IDENTITY_NAME" identity show "${group[@]}" --name "$AZ_IDENTITY_NAME" --query id)
+if [[ $cipher == azure ]]; then
+    expected="$base/Microsoft.ManagedIdentity/userAssignedIdentities/$AZ_GRANT_IDENTITY_NAME"
+    metadata=$(lookup "$expected|00000000-0000-0000-0000-000000000001" identity show "${group[@]}" --name "$AZ_GRANT_IDENTITY_NAME" --query "join('|', [id, clientId])")
+    IFS='|' read -r grant_identity grant_client_id <<< "$metadata"
+    shopt -s nocasematch
+    [[ $grant_identity == "$expected" && $grant_identity != "$identity" && $grant_client_id =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || die 'Invalid grant managed identity metadata'
+    shopt -u nocasematch
+fi
 registry=$(lookup 'registry.example.invalid' acr show "${group[@]}" --name "$AZ_ACR_NAME" --query loginServer)
 vault=$(lookup 'https://vault.example.invalid/' keyvault show "${group[@]}" --name "$AZ_KEYVAULT_NAME" --query properties.vaultUri)
 storage=$(lookup ReadWrite containerapp env storage show "${env_args[@]}" --storage-name "$AZ_ENV_STORAGE_NAME" --query properties.azureFile.accessMode)
@@ -92,12 +109,12 @@ digest=$(lookup "sha256:$(printf '%064d' 0)" acr build "${group[@]}" --registry 
 [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]] || die 'ACR build returned no matching image digest'
 image="$registry/$AZ_APP_NAME@$digest"
 
-python3 - "$env_id" "$identity" "$registry" "$vault" "$domain" "$db_host" "$image" > "$tmp/pilot.json" <<'PY'
+python3 - "$env_id" "$identity" "$registry" "$vault" "$domain" "$db_host" "$image" "$grant_identity" "$grant_client_id" > "$tmp/pilot.json" <<'PY'
 import json
 import os
 import sys
 
-environment, identity, registry, vault, domain, db_host, image = sys.argv[1:]
+environment, identity, registry, vault, domain, db_host, image, grant_identity, grant_client_id = sys.argv[1:]
 name = os.environ["AZ_APP_NAME"]
 secrets = {
     "ZOF_COPILOT_URL": "zof-copilot-url",
@@ -116,6 +133,8 @@ settings = {
     "OMNIGENT_CONFIG": "/app/deploy/azure/config.yaml", "PILOT_DB_HOST": db_host,
 }
 cipher = os.environ.get("OMNIGENT_CREDENTIAL_CIPHER")
+identities = {identity: {}}
+identity_settings = [{"identity": identity, "lifecycle": "None"}]
 volumes = [{"name": "data", "storageType": "AzureFile", "storageName": os.environ["AZ_ENV_STORAGE_NAME"]}]
 mounts = [{"volumeName": "data", "mountPath": "/data"}]
 if cipher:
@@ -131,6 +150,11 @@ elif cipher == "kms":
     mounts.append({"volumeName": "kms-credentials", "mountPath": "/var/run/neutral-kms"})
     volumes.append({"name": "kms-credentials", "storageType": "Secret",
                     "secrets": [{"secretRef": "neutral-kms-profile", "path": "credentials"}]})
+elif cipher == "azure":
+    identities[grant_identity] = {}
+    identity_settings.append({"identity": grant_identity, "lifecycle": "Main"})
+    settings.update(OMNIGENT_CREDENTIAL_AZURE_KEY_ID=os.environ["AZ_GRANT_KEY_ID"],
+                    OMNIGENT_CREDENTIAL_AZURE_CLIENT_ID=grant_client_id)
 secret_names = list(secrets.values())
 if cipher == "kms":
     secret_names.append("neutral-kms-profile")
@@ -162,13 +186,13 @@ container = {
 app = {
     "type": "Microsoft.App/containerApps", "apiVersion": "2025-01-01", "name": name,
     "location": os.environ["AZ_LOCATION"], "tags": {"pilotOwner": "zof-neutral"},
-    "identity": {"type": "UserAssigned", "userAssignedIdentities": {identity: {}}},
+    "identity": {"type": "UserAssigned", "userAssignedIdentities": identities},
     "properties": {"managedEnvironmentId": environment, "configuration": {
         "activeRevisionsMode": "Single",
         "ingress": {"external": True, "allowInsecure": False, "targetPort": 8000, "transport": "auto",
                     "traffic": [{"latestRevision": True, "weight": 100}]},
         "registries": [{"server": registry, "identity": identity}],
-        "identitySettings": [{"identity": identity, "lifecycle": "None"}],
+        "identitySettings": identity_settings,
         "secrets": [{"name": v, "keyVaultUrl": f"{vault.rstrip('/')}/secrets/{v}", "identity": identity} for v in secret_names],
     }, "template": {"containers": [container], "scale": {"minReplicas": 1, "maxReplicas": 1},
                     "volumes": volumes}},

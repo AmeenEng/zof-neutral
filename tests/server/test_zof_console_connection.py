@@ -312,12 +312,106 @@ def test_machine_login_cannot_connect(pilot, console):
     assert not console.calls
 
 
+def test_azure_console_grant_survives_reopening_then_disconnects(
+    pilot, db_uri, console, monkeypatch
+):
+    import sqlalchemy as sa
+
+    from omnigent.server.zof_console_connection import build_zof_console_connection
+    from tests.server.test_azure_cipher import KEY, MemoryKeyTransport
+
+    key_service = MemoryKeyTransport()
+    monkeypatch.setattr(
+        "omnigent.stores.credential_store.azure_cipher._AzureKeyVaultTransport",
+        lambda *args: key_service,
+    )
+    monkeypatch.setenv("ZOF_CONSOLE_ORIGIN", ORIGIN)
+    monkeypatch.setenv("OMNIGENT_CREDENTIAL_CIPHER", "azure")
+    monkeypatch.setenv("OMNIGENT_CREDENTIAL_AZURE_KEY_ID", KEY)
+    monkeypatch.setenv("OMNIGENT_CREDENTIAL_AZURE_AUTH", "cli")
+
+    def reopen():
+        link = build_zof_console_connection(db_uri)
+        assert link is not None
+        link.transport = console.link.transport
+        pilot.app.state.zof_console_connection = link
+        return link
+
+    reopen()
+    assert pilot.post(BASE + "/connect", json={}, headers=BROWSER).status_code == 200
+    assert pilot.post(BASE + "/poll", json={}, headers=BROWSER).json() == {"status": "connected"}
+
+    engine = sa.create_engine(db_uri)
+    try:
+        with engine.connect() as db:
+            ciphertext = db.execute(
+                sa.text("SELECT secret_enc FROM connections WHERE provider = 'zof-console'")
+            ).scalar_one()
+        assert ciphertext.startswith("osazure1:") and console.bearer not in ciphertext
+    finally:
+        engine.dispose()
+
+    link = reopen()
+    assert pilot.get(BASE + "/status").json()["account"]["companyId"] == "company-1"
+    assert asyncio.run(link.get("another", secret=True)) is None
+    assert pilot.post(BASE + "/disconnect", json={}, headers=BROWSER).json() == {
+        "connected": False
+    }
+    assert console.calls[-1] == "/api/auth/device/revoke"
+
+
+@pytest.mark.parametrize("repoint", ["kms", "different-azure-key"])
+def test_backend_change_keeps_pending_grant_on_reconnect_and_disconnect(
+    pilot, db_uri, console, repoint
+):
+    from unittest.mock import Mock
+
+    import sqlalchemy as sa
+
+    from omnigent.db.utils import get_or_create_engine
+    from omnigent.stores.credential_store.azure_cipher import AzureKeyVaultSecretCipher
+    from omnigent.stores.credential_store.secret_cipher import KmsSecretCipher
+    from omnigent.stores.credential_store.sqlalchemy_store import CredentialStore
+    from tests.server.test_azure_cipher import KEY, SECOND, MemoryKeyTransport
+
+    keys = MemoryKeyTransport()
+    azure = CredentialStore(db_uri, AzureKeyVaultSecretCipher(KEY, transport=keys))
+    console.link.store = azure
+    assert pilot.post(BASE + "/connect", json={}, headers=BROWSER).is_success
+
+    def persisted():
+        with get_or_create_engine(db_uri).connect() as db:
+            return db.execute(
+                sa.text(
+                    "SELECT secret_enc, metadata_json FROM connections "
+                    "WHERE provider = 'zof-console'"
+                )
+            ).one()
+
+    before = persisted()
+    if repoint == "kms":
+        kms = Mock()
+        kms.encrypt.return_value = {"CiphertextBlob": b"disposable"}
+        console.link.store = CredentialStore(db_uri, KmsSecretCipher("alias/fixture", client=kms))
+    else:
+        changed = AzureKeyVaultSecretCipher(KEY + "-another", transport=keys)
+        console.link.store = CredentialStore(db_uri, changed)
+    for action in ("/connect", "/disconnect"):
+        assert pilot.post(BASE + action, json={}, headers=BROWSER).status_code == 503
+        assert persisted() == before
+
+    console.link.store = azure
+    keys.current = SECOND
+    assert pilot.post(BASE + "/poll", json={}, headers=BROWSER).json() == {"status": "connected"}
+
+
 def test_operator_origin_and_cipher_required(monkeypatch, db_uri):
     from omnigent.server.zof_console_connection import build_zof_console_connection, console_origin
 
     monkeypatch.setenv("ZOF_CONSOLE_ORIGIN", ORIGIN)
     for key in (
         "OMNIGENT_CREDENTIAL_CIPHER",
+        "OMNIGENT_CREDENTIAL_AZURE_KEY_ID",
         "OMNIGENT_CREDENTIAL_VAULT_KEY",
         "OMNIGENT_CREDENTIAL_KMS_KEY_ID",
     ):

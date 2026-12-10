@@ -22,6 +22,10 @@ disable-search-path-heuristics = true
 # Optional/proprietary integrations are intentionally absent from the
 # standard development environment.
 ignore-missing-imports = [
+    "azure.core.pipeline.policies",
+    "azure.core.rest",
+    "azure.identity",
+    "azure.keyvault.keys",
     "boxlite",
     "boxlite.*",
     "blaxel",

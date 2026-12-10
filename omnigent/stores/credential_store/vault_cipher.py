@@ -44,7 +44,7 @@ import logging
 import os
 from typing import Any
 
-from omnigent.stores.credential_store.secret_cipher import SecretContext
+from omnigent.stores.credential_store.secret_cipher import SecretContext, check_azure_envelope
 
 _logger = logging.getLogger(__name__)
 
@@ -181,6 +181,7 @@ class VaultSecretCipher:
         overwrite recoverable ciphertext. Residual gap: a key deleted and recreated
         under the *same* name reads as per-row.
         """
+        check_azure_envelope(ciphertext, azure=False)
         client = self._vault  # trigger the friendly hvac ImportError before importing exceptions
         import hvac.exceptions as vexc
 
