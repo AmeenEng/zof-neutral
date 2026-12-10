@@ -96,6 +96,7 @@ from omnigent.server.routes._sessions.helpers import (
     _handle_mcp_tools_list,
     _mcp_error_response,
     _mcp_ok_response,
+    _resolve_harness,
 )
 from omnigent.server.routes._sessions.orchestration import (
     _handle_mcp_tools_call,
@@ -779,14 +780,23 @@ def register_agent_routes(
 
                 turn_actor = await current_actor()
 
-                diff_state = request.headers.get(DIFF_HEADER)
-                raw_args = params.get("arguments") or {}
+                # Native authority has just verified a delivery attempt whose handle is a
+                # pending input. Only ordinary grants carry a persisted message item ID.
+                native_delivery = bool(request.headers.get("X-Omnigent-Zof-Delivery-Attempt"))
+                diff_state = None if native_delivery else request.headers.get(DIFF_HEADER)
                 workspace_request = False
-                if diff_state == "offered" or (diff_state is None and not raw_args.get("diff")):
+                if not native_delivery and diff_state in (None, "offered"):
                     item = await asyncio.to_thread(
                         conversation_store.get_item, session_id, input_item_id
                     )
-                    workspace_request = is_saved_workspace_review(item)
+                    if is_saved_workspace_review(item):
+                        harness = await asyncio.to_thread(
+                            _resolve_harness, conv, agent_store=agent_store
+                        )
+                        if harness is None:
+                            # Without a known harness, do not accept a model's claimed workspace patch.
+                            diff_state = None
+                        workspace_request = harness in (None, "claude-sdk")
 
                 async def request_workspace_diff() -> Response:
                     if load_settings() is None:
