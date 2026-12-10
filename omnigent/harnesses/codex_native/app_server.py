@@ -128,6 +128,7 @@ from omnigent.process_logging import (
     log_once,
     redact_log_text,
 )
+from omnigent.runtime.prompt import CODEX_ZOF_ADVISORY_INSTRUCTION, append_framework_instructions
 from omnigent.util.reasoning_effort import (
     CODEX_NATIVE_EFFORTS,
     EFFORT_ORDER,
@@ -536,6 +537,7 @@ def _sync_codex_developer_instructions(
     preserve_current_edit: bool = False,
     base_override: object = _NO_INSTRUCTION_BASE_OVERRIDE,
     previous_instructions: str | None = None,
+    framework_instructions: Sequence[str] = (),
 ) -> None:
     """Synchronize the agent's authored instructions in the private Codex config.
 
@@ -560,6 +562,7 @@ def _sync_codex_developer_instructions(
         config update. Ignored once an instruction journal exists.
     :param previous_instructions: Agent instructions expected in a legacy
         pre-journal value while restoring its user base.
+    :param framework_instructions: Guidance to append after recovering the original base.
     :returns: None.
     """
     addition = instructions.strip() if instructions else ""
@@ -636,15 +639,13 @@ def _sync_codex_developer_instructions(
         # A previous Omnigent build may have appended the same instructions
         # without writing the sidecar. Recover the user-authored
         # prefix instead of permanently capturing the combined value as base.
-        if addition and base == addition:
+        if previous_addition and base == previous_addition:
             base = ""
-        elif addition and base.endswith(f"\n\n{addition}"):
-            base = base[: -len(addition)].rstrip()
+        elif previous_addition and base.endswith(f"\n\n{previous_addition}"):
+            base = base[: -len(previous_addition)].rstrip()
     composition_base = current_base if use_current_base else base
     active = (
-        f"{composition_base}\n\n{addition}"
-        if composition_base and addition
-        else composition_base or addition
+        append_framework_instructions(composition_base, (addition, *framework_instructions)) or ""
     )
     if active:
         document["developer_instructions"] = active
@@ -801,7 +802,7 @@ def _materialize_codex_profile_for_start(
                 and not current_matches_profile
             ),
             base_override=migrated_instruction_base,
-            previous_instructions=agent_instructions,
+            previous_instructions=None if current_matches_profile else agent_instructions,
         )
     materialize_codex_config_profile(
         codex_home,
@@ -2868,6 +2869,7 @@ class CodexNativeAppServer:
             self.codex_home,
             self.developer_instructions,
             use_current_base=compose_profile_instructions,
+            framework_instructions=(CODEX_ZOF_ADVISORY_INSTRUCTION,),
         )
         self.config_overrides = await prepare_codex_provider_config(
             self.codex_home,
@@ -4403,11 +4405,6 @@ def build_codex_native_server(
         credentials can be resolved.
     :raises ValueError: If launch arguments select the runner-owned transport.
     """
-    from omnigent.runtime.prompt import (
-        CODEX_ZOF_ADVISORY_INSTRUCTION,
-        append_framework_instructions,
-    )
-
     reject_reserved_codex_transport_args(terminal_launch_args)
     resolved_codex = codex_path or _find_codex_cli()
     if not resolved_codex:
@@ -4467,9 +4464,7 @@ def build_codex_native_server(
         cwd=cwd,
         bridge_dir=bridge_dir,
         session_id=session_id,
-        developer_instructions=append_framework_instructions(
-            developer_instructions, (CODEX_ZOF_ADVISORY_INSTRUCTION,)
-        ),
+        developer_instructions=developer_instructions,
         ap_server_url=ap_server_url,
         ap_auth_headers=ap_auth_headers,
         python_executable=python_executable,

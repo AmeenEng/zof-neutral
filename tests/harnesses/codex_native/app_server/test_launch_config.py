@@ -31,8 +31,9 @@ from tests.harnesses.codex_native.app_server._support import (
 )
 
 
+@pytest.mark.parametrize("home", ["fresh", "legacy", "legacy-profile", "select-profile"])
 async def test_native_session_starts_with_addressed_zof_guidance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: str
 ) -> None:
     source = tmp_path / "source"
     source.mkdir()
@@ -41,30 +42,55 @@ async def test_native_session_starts_with_addressed_zof_guidance(
     monkeypatch.setenv("CODEX_HOME", str(source))
     _disable_codex_startup_rpc(monkeypatch)
     private = tmp_path / "session"
-    server = build_codex_native_server(
-        socket_path=tmp_path / "codex.sock",
-        codex_home=private,
-        cwd=tmp_path,
-        bridge_dir=tmp_path / "bridge",
-        session_id="advisory-test",
-        model=None,
-        profile=None,
-        codex_path=sys.executable,
-        developer_instructions="Keep agent guidance.",
-        reconcile_process_registry=False,
-    )
-    try:
-        await server.start()
-        instructions = tomllib.loads((private / "config.toml").read_text())[
-            "developer_instructions"
-        ]
-        assert instructions.startswith("Keep host guidance.\n\nKeep agent guidance.")
-        assert "current human message" in instructions and "starts with" in instructions
-        assert "ask_zof" in instructions and "@Zof, check this" in instructions
-        assert "advisory notice" in instructions and "approval is denied" in instructions
-        assert (source / "config.toml").read_text() == original
-    finally:
-        await server.close()
+    host, previous, replacement = "Keep host guidance.", "Keep agent guidance.", "New agent."
+    if home != "fresh":
+        private.mkdir()
+        old_text = [host, previous]
+        if home == "legacy-profile":
+            old_text = ["Profile guidance.", previous, "Keep private note."]
+            (private / ".omnigent-developer-instructions-base").write_text(old_text[0])
+            (private / ".omnigent-config-profile.toml").write_text(
+                tomlkit.dumps(
+                    {
+                        "base": {"developer_instructions": host},
+                        "applied": {"developer_instructions": old_text[0]},
+                    }
+                )
+            )
+        (private / "config.toml").write_text(
+            tomlkit.dumps({"developer_instructions": "\n\n".join(old_text)})
+        )
+    if home == "select-profile":
+        (source / "work.config.toml").write_text('developer_instructions = "Profile guidance."\n')
+    for author in (previous, replacement):
+        select_profile = home == "select-profile" and author == previous
+        server = build_codex_native_server(
+            socket_path=tmp_path / "codex.sock",
+            codex_home=private,
+            cwd=tmp_path,
+            bridge_dir=tmp_path / "bridge",
+            session_id="advisory-test",
+            model=None,
+            profile=None,
+            codex_path=sys.executable,
+            developer_instructions=author,
+            terminal_launch_args=("--profile", "work") if select_profile else (),
+            reconcile_process_registry=False,
+        )
+        try:
+            await server.start()
+            instructions = tomllib.loads((private / "config.toml").read_text())
+            *layers, advisory = instructions["developer_instructions"].split("\n\n")
+            expected = ["Profile guidance." if select_profile else host]
+            if home == "legacy-profile":
+                expected.append("Keep private note.")
+            assert layers == [*expected, author]
+            assert "current human message" in advisory and "starts with" in advisory
+            assert "ask_zof" in advisory and "@Zof, check this" in advisory
+            assert "advisory notice" in advisory and "approval is denied" in advisory
+            assert (source / "config.toml").read_text() == original
+        finally:
+            await server.close()
 
 
 @pytest.mark.parametrize("reused_home", [False, True], ids=["fresh", "resumed"])
