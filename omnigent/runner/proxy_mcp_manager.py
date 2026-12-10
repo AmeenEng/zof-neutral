@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import nullcontext, suppress
 from time import monotonic
 from typing import cast
@@ -165,6 +165,7 @@ class ProxyMcpManager:
         compaction_admission_guard: Callable[[], bool] | None = None,
         zof_input_item_id: str | None = None,
         zof_delivery_attempt: str | None = None,
+        zof_workspace_diff: Callable[[], Awaitable[tuple[str, str]]] | None = None,
     ) -> None:
         """Create a proxy manager bound to one session.
 
@@ -191,6 +192,7 @@ class ProxyMcpManager:
         self._compaction_admission_guard = compaction_admission_guard
         self._zof_input_item_id = zof_input_item_id
         self._zof_delivery_attempt = zof_delivery_attempt
+        self._zof_workspace_diff = zof_workspace_diff
         self._registry_services: set[str] = set()
 
     @property
@@ -382,6 +384,10 @@ class ProxyMcpManager:
         headers = {"X-Omnigent-Session-Id": self._session_id} if managed else {}
         if tool_name == "ask_zof" and self._zof_input_item_id:
             headers["X-Omnigent-Input-Item-Id"] = self._zof_input_item_id
+            if self._zof_workspace_diff is not None:
+                from omnigent.zof.workspace_review import DIFF_HEADER
+
+                headers[DIFF_HEADER] = "offered"
             if self._zof_delivery_attempt:
                 headers["X-Omnigent-Zof-Delivery-Attempt"] = self._zof_delivery_attempt
 
@@ -563,6 +569,25 @@ class ProxyMcpManager:
                     )
                 code = err.get("code")
                 msg = err.get("message", "")
+                if (
+                    tool_name == "ask_zof"
+                    and self._zof_workspace_diff is not None
+                    and code == -32000
+                ):
+                    from omnigent.zof.workspace_review import DIFF_HEADER
+
+                    if (
+                        headers.get(DIFF_HEADER) == "offered"
+                        and resp.headers.get(DIFF_HEADER) == "read"
+                    ):
+                        # The patch is a new set of arguments and can require its own approval.
+                        approval_retries = 0
+                        state, diff = await self._zof_workspace_diff()
+                        headers[DIFF_HEADER] = state
+                        arguments = {**arguments, "diff": diff}
+                        request_id += 1
+                        payload = _initial_payload()
+                        continue
                 if code == RUNNER_MCP_EXECUTION_DETACHED_CODE:
                     await _wait_to_reattach(request_generation, response=resp)
                     request_id += 1
