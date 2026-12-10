@@ -1,5 +1,6 @@
 """The registered host supplies only an item ID. The server loads the permitted room."""
 
+import hashlib
 import json
 
 import httpx
@@ -7,6 +8,7 @@ import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.responses import JSONResponse
 
+from omnigent.db.db_models import current_workspace_id
 from omnigent.entities.conversation import MessageData, NewConversationItem
 from omnigent.errors import OmnigentError
 from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_runner_id
@@ -42,7 +44,35 @@ async def test_direct_bridge_uses_authorized_visible_history(db_uri, monkeypatch
         )[0].id
 
     message(other, "other-room")
-    message(room, "visible earlier")
+    repo, commit = "example/payments", "ab" * 20
+    posted = f"visible earlier https://github.com/{repo}/commit/{commit}"
+    source = message(room, posted)
+    footer = f"[View verification receipt](#zof-receipt-{source})"
+    receipt_text = (
+        f"Zof · Passed — payment retry after a lost response\n\n`{repo}` at `{commit}`"
+        f"\n\nRun `arun_{'A' * 26}`\n\nOrder `example-order`\n\n{footer}"
+    )
+
+    # Archived replies and their paired result used deterministic IDs in the room.
+    def archived_id(*parts):
+        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:32]
+
+    key = archived_id("zof-check-v1", str(current_workspace_id()), room, source, repo, commit)
+    (receipt,) = store.append(
+        room,
+        [
+            NewConversationItem(
+                type="message",
+                stable_id=archived_id(key, "answer"),
+                response_id=archived_id(key, "result"),
+                data=MessageData(
+                    role="assistant",
+                    agent="Zof",
+                    content=[{"type": "output_text", "text": receipt_text}],
+                ),
+            )
+        ],
+    )
     message(room, "private meta", meta=True)
     current = message(room, "current text")
     message(room, "future queued text")
@@ -124,6 +154,11 @@ async def test_direct_bridge_uses_authorized_visible_history(db_uri, monkeypatch
         assert wire["actor_id"] == actor and wire["conversation_id"] == f"neutral:{room}"
         assert wire["context"] == {"source": "zof-neutral"}
         assert "visible earlier" in wire["message"] and wire["message"].endswith("current text")
+        history = wire["message"].partition("\nCurrent user message:\n")[0].splitlines()[1:]
+        assert [json.loads(line)["text"] for line in history] == [
+            posted,
+            receipt.to_api_dict()["content"][0]["text"],
+        ]
         assert not any(
             s in str(wire) for s in ["injected", "other-room", "future queued", "private meta"]
         )

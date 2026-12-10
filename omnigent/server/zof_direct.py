@@ -36,7 +36,7 @@ def _visible_inputs(
             continue
         blocks = [
             {"type": block["type"], "text": block["text"]}
-            for block in data.content
+            for block in item.to_api_dict()["content"]
             if block.get("type") in ("text", "input_text", "output_text")
             and isinstance(block.get("text"), str)
         ]
