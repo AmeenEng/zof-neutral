@@ -8,4 +8,4 @@ branding:
     favicon: favicon.png
   powered_by: true
 default_agent_name: zof
-restrict_to_agent_names: [zof, claude-native-ui, codex-native-ui]
+restrict_to_agent_names: [zof, claude-advisory, claude-native-ui, codex-native-ui]

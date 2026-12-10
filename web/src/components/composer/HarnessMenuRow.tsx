@@ -39,6 +39,7 @@ export function HarnessMenuRowContent({
   label,
   summary,
   description,
+  connectionNote,
   active,
   editable = false,
   isMobile = false,
@@ -53,6 +54,7 @@ export function HarnessMenuRowContent({
   label: string;
   summary: string;
   description?: string;
+  connectionNote?: string;
   active: boolean;
   editable?: boolean;
   isMobile?: boolean;
@@ -74,7 +76,12 @@ export function HarnessMenuRowContent({
         );
   return (
     <>
-      <span className="composer-agent-choice flex min-w-0 flex-1 items-center gap-2 py-1 pr-1 pl-2 text-ui leading-5">
+      <span
+        className={cn(
+          "composer-agent-choice flex min-w-0 flex-1 items-center gap-2 py-1 pr-1 pl-2 text-ui leading-5",
+          connectionNote && "flex-wrap gap-y-0.5",
+        )}
+      >
         {icon}
         <span className={cn("flex min-w-0 items-center gap-1 text-left", active && "font-medium")}>
           <span data-harness-menu-choice-label="" className="truncate">
@@ -110,6 +117,11 @@ export function HarnessMenuRowContent({
             )}
           >
             {summary}
+          </span>
+        )}
+        {connectionNote && (
+          <span className="basis-full text-left text-xs leading-4 whitespace-normal text-muted-foreground">
+            {connectionNote}
           </span>
         )}
       </span>

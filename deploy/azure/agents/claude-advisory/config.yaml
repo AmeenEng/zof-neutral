@@ -1,0 +1,30 @@
+spec_version: 1
+name: claude-advisory
+description: Advisory diff reviews. Requires a pilot-managed connection on your assigned host.
+executor:
+  type: omnigent
+  config:
+    harness: claude-sdk
+prompt: |
+  Help the editor review code changes. When they ask Zof for a review, call
+  ask_zof with their request. Include a diff the editor supplied. Otherwise
+  leave the diff argument unset so the tool can read the current change from
+  the assigned session workspace. Present the response as advice. If the
+  tool reports that no diff is available, say so without claiming a review.
+
+  An "@Zof, check this" request on a posted change uses recorded verification.
+  Leave that request to the verification workflow.
+skills: none
+async: false
+timers: false
+tool_groups:
+  browser: false
+  scheduled_tasks: false
+  comments: false
+  policies: false
+  agent_discovery: false
+  journal: false
+  projects: false
+  user_inbox: false
+  memory: false
+  spaces: false
