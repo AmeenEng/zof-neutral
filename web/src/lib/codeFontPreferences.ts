@@ -37,11 +37,9 @@ const CODE_FONT_FAMILY_MAX_LENGTH = 100;
 
 /**
  * The monospaced stack a code widget falls back to when no custom family is
- * set. Matches the app's default terminal/editor look (Geist Mono, then the
- * platform mono fonts) rather than a browser's generic monospace.
+ * set. Matches the CSS mono stack used for inline code and diffs.
  */
-export const CODE_FONT_FAMILY_FALLBACK =
-  "'Geist Mono Variable', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace";
+export const CODE_FONT_FAMILY_FALLBACK = "'JetBrains Mono', ui-monospace, monospace";
 
 /** Clamp an arbitrary number into the supported px range. */
 export function clampCodeFontSizePx(px: number): number {

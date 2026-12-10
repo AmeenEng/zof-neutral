@@ -149,28 +149,41 @@ describe("themePalette", () => {
     for (const palette of PALETTES) {
       expect(palette.tokens.dark.shellBackground, palette.label).toBe("var(--background)");
     }
-    expect(PALETTES[0].tokens.dark.background).toBe("#0e0b19");
-    expect(PALETTES[0].tokens.dark.sidebar).toBe("#0e0b19");
+    expect(PALETTES[0].tokens.dark.sidebar).toBe(PALETTES[0].tokens.dark.background);
   });
 
-  it("uses white as the base for Omnigent dark form controls", () => {
+  it("uses white as the base for Zof dark form controls", () => {
     const omni = PALETTES.find((palette) => palette.id === "omni")!;
     expect(omni.tokens.dark.input).toBe("rgb(255 255 255 / 15%)");
   });
 
-  it("uses the Omnigent brand pink as the primary accent in both modes", () => {
+  it("uses the Zof Mono palette for the default swatch and surfaces", () => {
     const omni = PALETTES.find((palette) => palette.id === "omni")!;
-    expect(omni.tokens.light.primary).toBe("#df3c85");
-    expect(omni.tokens.dark.primary).toBe("#df3c85");
+    expect(omni.tokens.light).toMatchObject({
+      primary: "#171717",
+      brandAccent: "#171717",
+      foreground: "#171717",
+      background: "#ffffff",
+      card: "#ffffff",
+      muted: "#f5f5f5",
+    });
+    expect(omni.tokens.dark).toMatchObject({
+      primary: "#fafafa",
+      brandAccent: "#fafafa",
+      foreground: "#fafafa",
+      background: "#0a0a0a",
+      card: "#171717",
+      muted: "#262626",
+    });
+    expect(omni.light.accent).toBe(omni.tokens.light.primary);
+    expect(omni.dark.accent).toBe(omni.tokens.dark.primary);
   });
 
-  it("uses magenta links with neutral support controls in Omnigent", () => {
+  it("uses monochrome links with neutral support controls in Zof", () => {
     const omni = PALETTES.find((palette) => palette.id === "omni")!;
     for (const mode of ["light", "dark"] as const) {
       const tokens = omni.tokens[mode];
-      const [red, green, blue] = parseColor(tokens.link).rgb;
-      expect(red).toBeGreaterThan(blue);
-      expect(blue).toBeGreaterThan(green);
+      expect(tokens.link).toBe(tokens.primary);
       const accent = parseColor(tokens.accent).rgb;
       expect(Math.max(...accent) - Math.min(...accent)).toBeLessThanOrEqual(8);
       expect(contrastRatio(parseColor(tokens.accentForeground).rgb, accent)).toBeGreaterThanOrEqual(

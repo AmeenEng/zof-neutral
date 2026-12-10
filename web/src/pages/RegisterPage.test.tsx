@@ -11,17 +11,23 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RegisterPage } from "./RegisterPage";
 import * as accountsApi from "@/lib/accountsApi";
+import { FALLBACK_SERVER_INFO, type Branding } from "@/lib/capabilities";
+import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
+import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 
 vi.mock("@/lib/accountsApi", () => ({ register: vi.fn() }));
+vi.mock("@/hooks/useIsMobileViewport", () => ({ useIsMobileViewport: vi.fn(() => false) }));
 
 const ORIGIN = "https://app.example.com";
 let hrefWrites: string[];
 let originalLocation: Location;
 
-function renderRegisterAt(search: string) {
+function renderRegisterAt(search: string, branding: Branding | null = null) {
   return render(
     <MemoryRouter initialEntries={[`/register${search}`]}>
-      <RegisterPage />
+      <CapabilitiesProvider info={{ ...FALLBACK_SERVER_INFO, branding }}>
+        <RegisterPage />
+      </CapabilitiesProvider>
     </MemoryRouter>,
   );
 }
@@ -33,6 +39,7 @@ function fillForm(username: string, password: string, confirm: string) {
 }
 
 beforeEach(() => {
+  vi.mocked(useIsMobileViewport).mockReturnValue(false);
   hrefWrites = [];
   originalLocation = window.location;
   Object.defineProperty(window, "location", {
@@ -129,6 +136,46 @@ describe("RegisterPage", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("invite expired");
     expect(hrefWrites).toHaveLength(0);
+  });
+});
+
+describe.each([
+  { name: "Omnigent", branding: null },
+  {
+    name: "Zof",
+    branding: {
+      app_name: "Zof",
+      heading: null,
+      logos: { main: "/v1/branding/logo/main", loading: null, favicon: null },
+      powered_by: true,
+    },
+  },
+])("invite branding for $name", ({ name, branding }) => {
+  it("names the server on the registration form", () => {
+    renderRegisterAt("?invite=test", branding);
+    expect(screen.getByText(`You were invited to join this ${name} server.`)).toBeVisible();
+  });
+
+  it.each(["desktop", "mobile"])("shows the invite branding on %s through acceptance", (layout) => {
+    vi.mocked(useIsMobileViewport).mockReturnValue(layout === "mobile");
+    renderRegisterAt("?invite=test&login-v2=1", branding);
+    expect(
+      screen.getByText(`Connect to their ${name} server to start collaborating.`),
+    ).toBeVisible();
+    const logo = screen.getByAltText(name);
+    if (layout === "desktop") {
+      expect(screen.getByRole("region", { name: `${name} onboarding` })).toContainElement(logo);
+    }
+    if (branding) {
+      expect(logo).toHaveAttribute("src", branding.logos.main);
+      expect(screen.queryByAltText("Omnigent")).toBeNull();
+    } else {
+      expect(logo.getAttribute("src")).toContain("omnigent-starfish-icon");
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(screen.getByText(`You were invited to join this ${name} server.`)).toBeVisible();
+    expect(screen.getByAltText(name)).toBe(logo);
+    expect(accountsApi.register).not.toHaveBeenCalled();
   });
 });
 

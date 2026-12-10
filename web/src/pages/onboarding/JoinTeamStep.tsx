@@ -3,6 +3,7 @@
 
 import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useAppName } from "@/lib/branding";
 
 export function JoinTeamStep({
   onAccept,
@@ -12,12 +13,13 @@ export function JoinTeamStep({
   /** The inviting server's URL, shown under the subtitle (design mock). */
   serverUrl?: string;
 }) {
+  const appName = useAppName();
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col items-center gap-1 text-center">
         <h1 className="text-2xl font-semibold tracking-tight text-foreground">Join your team</h1>
         <p className="text-ui text-muted-foreground">
-          Connect to their Omnigent server to start collaborating.
+          Connect to their {appName} server to start collaborating.
         </p>
         {serverUrl && (
           <p className="text-ui font-medium text-foreground">
