@@ -1288,6 +1288,8 @@ class SqlAlchemyConversationStore(ConversationStore):
         # Dialect-appropriate row-locking flags. Each flag is derived from its
         # own engine so a mixed-dialect split-DB (e.g. Postgres AP + SQLite
         # Omnigent) gets the correct lock strategy for each table group.
+        label_dialect = self._conv_engine.dialect.name
+        self.exact_label_cas = label_dialect == "sqlite" or is_postgresql_family(label_dialect)
         self._supports_for_update = self._conv_engine.dialect.name != "sqlite"
         self._meta_supports_for_update = self._engine.dialect.name != "sqlite"
         # SQLite rowid is monotonically increasing absent deletions; it serves

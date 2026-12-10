@@ -700,6 +700,8 @@ class ConversationStore(ABC):
     #: Whether :meth:`replace_label_if` is atomic across concurrent writers. The default
     #: reads then writes, so only stores that override it atomically set this.
     atomic_label_cas = False
+    # Authorization labels require both atomic CAS and exact key/value comparisons.
+    exact_label_cas = False
 
     def admit_session_recovery(self, conversation_id: str, expected: SessionRecovery) -> bool:
         """Order turn admission against new input and the current host/runner binding."""

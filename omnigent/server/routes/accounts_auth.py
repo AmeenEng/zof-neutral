@@ -281,15 +281,23 @@ def create_accounts_auth_router(
     _session_cookie = config.session_cookie_name
     _session_max_age = config.session_ttl_hours * 3600
 
-    def _reissue_session_cookie(response: Response, user_id: str, generation: str) -> None:
-        """Keep the caller signed in after rotating their own account generation."""
-        bind_account_authority(user_id, generation)
-        session_jwt = mint_session_cookie(
+    def account_token(user_id: str, generation: str | None, *, browser: bool = False) -> str:
+        return mint_session_cookie(
             user_id=user_id,
             cookie_secret=config.cookie_secret,
             ttl_hours=config.session_ttl_hours,
             provider="accounts",
             account_generation=generation,
+            browser_session=browser,
+        )
+
+    def _reissue_session_cookie(
+        request: Request, response: Response, user_id: str, generation: str
+    ) -> None:
+        """Keep the caller signed in after rotating their own account generation."""
+        bind_account_authority(user_id, generation)
+        session_jwt = account_token(
+            user_id, generation, browser=auth_provider.has_browser_session(request, user_id)
         )
         _set_session_cookie(
             response,
@@ -359,13 +367,7 @@ def create_accounts_auth_router(
         # matches; before get_user so the response reflects the flag.
         promote_if_listed(admin_list, account_store, username)
 
-        session_jwt = mint_session_cookie(
-            user_id=username,
-            cookie_secret=config.cookie_secret,
-            ttl_hours=config.session_ttl_hours,
-            provider="accounts",
-            account_generation=generation,
-        )
+        session_jwt = account_token(username, generation)
 
         user = account_store.get_user(username)
         if user is None or user.account_generation != generation:
@@ -399,7 +401,9 @@ def create_accounts_auth_router(
         resp = JSONResponse(status_code=200, content=body_payload)
         _set_session_cookie(
             resp,
-            session_jwt,
+            session_jwt
+            if body.issue_refresh
+            else account_token(username, generation, browser=True),
             cookie_name=_session_cookie,
             secure=_secure,
             max_age_seconds=_session_max_age,
@@ -532,13 +536,7 @@ def create_accounts_auth_router(
         # own ``invited_is_admin`` still applies independently.
         if promote_if_listed(admin_list, account_store, username):
             user = account_store.get_user(username) or user
-        session_jwt = mint_session_cookie(
-            user_id=username,
-            cookie_secret=config.cookie_secret,
-            ttl_hours=config.session_ttl_hours,
-            provider="accounts",
-            account_generation=user.account_generation,
-        )
+        session_jwt = account_token(username, user.account_generation)
         resp = JSONResponse(
             status_code=200,
             content={
@@ -549,7 +547,7 @@ def create_accounts_auth_router(
         )
         _set_session_cookie(
             resp,
-            session_jwt,
+            account_token(username, user.account_generation, browser=True),
             cookie_name=_session_cookie,
             secure=_secure,
             max_age_seconds=_session_max_age,
@@ -639,13 +637,7 @@ def create_accounts_auth_router(
             if permission_store is not None:
                 permission_store.ensure_user(username, is_admin=True)
                 permission_store.reassign_user_grants(RESERVED_USER_LOCAL, username)
-        session_jwt = mint_session_cookie(
-            user_id=username,
-            cookie_secret=config.cookie_secret,
-            ttl_hours=config.session_ttl_hours,
-            provider="accounts",
-            account_generation=user.account_generation,
-        )
+        session_jwt = account_token(username, user.account_generation)
         resp = JSONResponse(
             status_code=200,
             content={
@@ -656,7 +648,7 @@ def create_accounts_auth_router(
         )
         _set_session_cookie(
             resp,
-            session_jwt,
+            account_token(username, user.account_generation, browser=True),
             cookie_name=_session_cookie,
             secure=_secure,
             max_age_seconds=_session_max_age,
@@ -728,13 +720,7 @@ def create_accounts_auth_router(
         account_store.mark_logged_in(token.user_id, now)
         # Admin list applies on magic-link sign-in too (additive).
         promote_if_listed(admin_list, account_store, token.user_id)
-        session_jwt = mint_session_cookie(
-            user_id=token.user_id,
-            cookie_secret=config.cookie_secret,
-            ttl_hours=config.session_ttl_hours,
-            provider="accounts",
-            account_generation=user.account_generation,
-        )
+        session_jwt = account_token(token.user_id, user.account_generation, browser=True)
         resp = RedirectResponse(url=f"{config.base_url}/", status_code=302)
         _set_session_cookie(
             resp,
@@ -857,7 +843,7 @@ def create_accounts_auth_router(
         # An admin resetting their own account keeps this session, so the
         # next request cannot sign them out before they save the password.
         if user_id == admin_id and generation is not None:
-            _reissue_session_cookie(resp, admin_id, generation)
+            _reissue_session_cookie(request, resp, admin_id, generation)
         return resp
 
     @router.post("/users/me/password")
@@ -893,7 +879,7 @@ def create_accounts_auth_router(
         _logger.info("auth/users/me/password: changed for %s", _redact_for_log(user_id))
         resp = Response(status_code=204)
         if generation is not None:
-            _reissue_session_cookie(resp, user_id, generation)
+            _reissue_session_cookie(request, resp, user_id, generation)
         return resp
 
     return router

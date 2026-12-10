@@ -12789,10 +12789,13 @@ def _child_session_summary_from_conversation(
     # sidebar rows only), but strip any per-user ``omnigent.pinned.<user>`` keys
     # defensively so a shared child's summary can never expose another viewer's
     # pin key. No collapse-to-canonical here: there's no pin to surface.
+    from omnigent.session_level_cap import is_zof_turn_label
+
     raw_labels = {
         k: v
         for k, v in conv.labels.items()
         if not k.startswith((f"{PINNED_LABEL_KEY}.", f"{MUTED_LABEL_KEY}."))
+        and not is_zof_turn_label(k)
     }
     labels = labels_with_closed_status(raw_labels, conv.title)
     tool: str | None

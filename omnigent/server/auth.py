@@ -623,6 +623,20 @@ class UnifiedAuthProvider(AuthProvider):
             return self._check_cookie(request)
         return self._check_header(request)
 
+    def has_browser_session(self, request: HTTPConnection, user_id: str) -> bool:
+        """Verify the browser-only credential for an already authenticated sender."""
+        import jwt
+
+        config = self._oidc_config if self._source == "oidc" else self._accounts_config
+        token = request.cookies.get(config.session_cookie_name) if config is not None else None
+        if not token or config is None:
+            return False
+        try:
+            claims = jwt.decode(token, config.cookie_secret, algorithms=["HS256"])
+        except jwt.InvalidTokenError:
+            return False
+        return claims.get("sub") == user_id and claims.get("browser_session") is True
+
     def mint_runner_token(self, user_id: str, ttl_seconds: int) -> str | None:
         """
         Mint a short-lived owner JWT for a managed-sandbox runner.

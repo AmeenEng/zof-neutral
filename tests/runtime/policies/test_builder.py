@@ -690,6 +690,76 @@ guardrails:
     assert conv_refetched.labels == {"integrity": "1", "sensitivity": "public"}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write_key", ["omnigent.zof_human_turns", "Omnigent.zóf_human_turns "])
+async def test_policy_cannot_seed_or_change_a_human_turn_grant(
+    tmp_path: Path, conversation_store: SqlAlchemyConversationStore, write_key: str
+) -> None:
+    from unittest.mock import Mock
+
+    from omnigent.entities.conversation import MessageData, NewConversationItem
+    from omnigent.errors import OmnigentError
+    from omnigent.policies.types import EvaluationContext
+    from omnigent.runtime.policies.engine import PolicyEngine
+    from omnigent.server.zof_turn import ZOF_TURNS_LABEL, register_zof_turn
+    from tests.runtime.policies.conftest import make_fixed_policy
+
+    key = ZOF_TURNS_LABEL
+    agent_dir = _write_spec(
+        tmp_path,
+        "spec_version: 1\nname: user-policy\nguardrails:\n  labels:\n"
+        f"    '{write_key}': claimed\n",
+    )
+    with pytest.raises(OmnigentError, match="server-internal"):
+        parse(agent_dir)
+
+    room = conversation_store.create_conversation(runner_id="fixture-runner").id
+    spec = AgentSpec(
+        spec_version=1,
+        name="user-policy",
+        guardrails=GuardrailsSpec(labels={write_key: LabelDef(initial="claimed")}),
+    )
+    with pytest.raises(OmnigentError, match="server-internal"):
+        build_policy_engine(spec=spec, conversation_id=room, conversation_store=conversation_store)
+    assert conversation_store.get_labels(room, (key,)) == {}
+
+    [message] = conversation_store.append(
+        room,
+        [
+            NewConversationItem(
+                type="message",
+                response_id="turn",
+                created_by="alice",
+                data=MessageData(role="user", content=[{"type": "input_text", "text": "Hello"}]),
+            )
+        ],
+    )
+    assert register_zof_turn(
+        conversation_store, room, message.id, "alice", runner_id="fixture-runner"
+    )
+    issued = conversation_store.get_labels(room, (key,))
+    assert issued[key]
+    policy = make_fixed_policy(
+        "update-labels", set_labels={"ordinary": "changed", write_key: "claimed"}
+    )
+    handler = Mock(wraps=policy._callable)
+    policy._callable = handler
+    engine = PolicyEngine(
+        policies=[policy],
+        label_defs={},
+        ask_timeout=30,
+        conversation_id=room,
+        initial_labels={**issued, "visible": "team"},
+        conversation_store=conversation_store,
+    )
+    for phase in (Phase.TOOL_CALL, Phase.TOOL_RESULT):
+        with pytest.raises(OmnigentError, match="server-internal"):
+            await engine.evaluate(EvaluationContext(phase=phase, tool_name="lookup", content={}))
+        assert conversation_store.get_labels(room, (key, write_key, "ordinary")) == issued
+        assert engine.labels == {"visible": "team"}
+        assert handler.call_args.args[0]["context"]["labels"] == {"visible": "team"}
+
+
 def test_build_skips_labels_without_initial(
     tmp_path: Path,
     conversation_store: SqlAlchemyConversationStore,
