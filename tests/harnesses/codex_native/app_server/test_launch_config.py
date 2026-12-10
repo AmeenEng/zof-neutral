@@ -31,6 +31,42 @@ from tests.harnesses.codex_native.app_server._support import (
 )
 
 
+async def test_native_session_starts_with_addressed_zof_guidance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    original = 'developer_instructions = "Keep host guidance."\n'
+    (source / "config.toml").write_text(original)
+    monkeypatch.setenv("CODEX_HOME", str(source))
+    _disable_codex_startup_rpc(monkeypatch)
+    private = tmp_path / "session"
+    server = build_codex_native_server(
+        socket_path=tmp_path / "codex.sock",
+        codex_home=private,
+        cwd=tmp_path,
+        bridge_dir=tmp_path / "bridge",
+        session_id="advisory-test",
+        model=None,
+        profile=None,
+        codex_path=sys.executable,
+        developer_instructions="Keep agent guidance.",
+        reconcile_process_registry=False,
+    )
+    try:
+        await server.start()
+        instructions = tomllib.loads((private / "config.toml").read_text())[
+            "developer_instructions"
+        ]
+        assert instructions.startswith("Keep host guidance.\n\nKeep agent guidance.")
+        assert "current human message" in instructions and "starts with" in instructions
+        assert "ask_zof" in instructions and "@Zof, check this" in instructions
+        assert "advisory notice" in instructions and "approval is denied" in instructions
+        assert (source / "config.toml").read_text() == original
+    finally:
+        await server.close()
+
+
 @pytest.mark.parametrize("reused_home", [False, True], ids=["fresh", "resumed"])
 @pytest.mark.parametrize(
     "source_url,expected_agent",

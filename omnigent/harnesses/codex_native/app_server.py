@@ -4403,6 +4403,11 @@ def build_codex_native_server(
         credentials can be resolved.
     :raises ValueError: If launch arguments select the runner-owned transport.
     """
+    from omnigent.runtime.prompt import (
+        CODEX_ZOF_ADVISORY_INSTRUCTION,
+        append_framework_instructions,
+    )
+
     reject_reserved_codex_transport_args(terminal_launch_args)
     resolved_codex = codex_path or _find_codex_cli()
     if not resolved_codex:
@@ -4462,7 +4467,9 @@ def build_codex_native_server(
         cwd=cwd,
         bridge_dir=bridge_dir,
         session_id=session_id,
-        developer_instructions=developer_instructions,
+        developer_instructions=append_framework_instructions(
+            developer_instructions, (CODEX_ZOF_ADVISORY_INSTRUCTION,)
+        ),
         ap_server_url=ap_server_url,
         ap_auth_headers=ap_auth_headers,
         python_executable=python_executable,
