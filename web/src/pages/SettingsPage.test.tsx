@@ -169,6 +169,8 @@ vi.mock("@/lib/identity", async (importOriginal) => ({
   getCurrentIsAdmin: () => mocks.effectiveAdmin ?? mocks.me?.is_admin ?? false,
   getCurrentAdminEligibility: () => mocks.me?.is_admin ?? false,
   getCurrentUserId: () => mocks.me?.id ?? null,
+  getIdentityStatus: () =>
+    mocks.me ? { kind: "signedIn", userId: mocks.me.id } : { kind: "signedOut" },
   subscribeIdentity: (listener: () => void) => {
     identityUpdates.add(listener);
     return () => identityUpdates.delete(listener);
@@ -2362,6 +2364,20 @@ describe("SettingsPage", () => {
   it("renders the General terminal clipboard row from its Settings catalog entry", () => {
     renderPage("/settings/general");
     expect(document.querySelector('[data-settings-item="terminal-clipboard"]')).not.toBeNull();
+  });
+
+  it("offers the Zof workspace connection on its advertised integrations page", async () => {
+    mocks.enabledConnections = ["zof"];
+    mocks.authenticatedFetch.mockResolvedValueOnce(
+      Response.json({ enabled: true, connected: false }),
+    );
+    renderPage("/settings/integrations");
+    expect(await screen.findByRole("button", { name: "Connect Zof workspace" })).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Connect your Zof account to ask about workspace data you can read. Your workspace answers are private. Only you can open them in chat.",
+      ),
+    ).toBeTruthy();
   });
 
   it("renders the Sandbox Integrations rows from their Settings catalog entries", async () => {

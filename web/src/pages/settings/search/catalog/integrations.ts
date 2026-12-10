@@ -41,4 +41,29 @@ export const DATABRICKS_CONNECTION_ENTRY = settingsEntry({
   },
 });
 
-export const INTEGRATION_SETTINGS = [GITHUB_CONNECTION_ENTRY, DATABRICKS_CONNECTION_ENTRY] as const;
+export const ZOF_CONNECTION_ENTRY = settingsEntry({
+  id: "zof-workspace-connection",
+  available: (availability) => availability.integrationProviders.zof,
+  section: "integrations",
+  label: "Zof workspace",
+  description:
+    "Connect your Zof account to ask about workspace data you can read. Your workspace answers are private. Only you can open them in chat.",
+  keywords: ["zof", "workspace", "company", "account", "connect"],
+  parts: {
+    connect: "Connect Zof workspace",
+    approve: "Open Zof Console",
+    disconnect: "Disconnect Zof workspace",
+    retry: "Retry connection status",
+  },
+  presence: {
+    connect: { states: ["not connected"] },
+    approve: { states: ["awaiting approval"] },
+    disconnect: { states: ["connected", "connection changed"] },
+    retry: { states: ["unavailable", "connection changed"] },
+  },
+});
+export const INTEGRATION_SETTINGS = [
+  GITHUB_CONNECTION_ENTRY,
+  DATABRICKS_CONNECTION_ENTRY,
+  ZOF_CONNECTION_ENTRY,
+] as const;

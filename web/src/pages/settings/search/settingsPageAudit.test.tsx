@@ -337,6 +337,8 @@ interface SettingsAuditScenario {
   states?: Readonly<Record<string, readonly string[]>>;
   /** Rendered once loaded; the audit waits for each, and fails if one never appears. */
   ready: readonly Witness[];
+  /** User interaction that opens the initial state under audit. */
+  beforeReady?: () => Promise<void>;
   /** Rows this scenario can't show, with why; another scenario must show each. */
   hides?: Readonly<Record<string, string>>;
   /** Puts the page's own stores in this scenario's state, after the reset and before rendering. */
@@ -472,6 +474,7 @@ function integrationScenario({
   scenario,
   github,
   databricks,
+  zof,
   ready,
   hides,
   states,
@@ -479,6 +482,7 @@ function integrationScenario({
   scenario: string;
   github: Record<string, unknown> | null;
   databricks: Record<string, unknown> | null;
+  zof: Record<string, unknown> | null;
   ready: readonly Witness[];
   hides?: Readonly<Record<string, string>>;
   states: Readonly<Record<string, readonly string[]>>;
@@ -488,10 +492,11 @@ function integrationScenario({
   return {
     section: "integrations",
     scenario: `web › ${scenario}`,
-    info: { enabled_connections: ["github", "databricks", "mcp"] },
+    info: { enabled_connections: ["github", "databricks", "zof", "mcp"] },
     routes: [
       answer("/v1/connections/github/status", github),
       answer("/v1/connections/databricks/status", databricks),
+      answer("/v1/connections/zof/status", zof),
     ],
     ready,
     hides,
@@ -770,6 +775,7 @@ const SCENARIOS: readonly SettingsAuditScenario[] = [
     hides: {
       "github-connection": NO_CONNECTIONS,
       "databricks-connection": NO_CONNECTIONS,
+      "zof-workspace-connection": NO_CONNECTIONS,
     },
   },
   integrationScenario({
@@ -782,10 +788,16 @@ const SCENARIOS: readonly SettingsAuditScenario[] = [
       install_url: INSTALL_URL,
     },
     databricks: { enabled: true, connected: false, workspace_host: null, databricks_user: null },
-    ready: ["Connect GitHub to use your gh", "Connect a Databricks workspace to access"],
+    zof: { enabled: true, connected: false },
+    ready: [
+      "Connect GitHub to use your gh",
+      "Connect a Databricks workspace to access",
+      "Connect Zof workspace",
+    ],
     states: {
       "github-connection": ["not connected", "install link"],
       "databricks-connection": ["not connected"],
+      "zof-workspace-connection": ["not connected"],
     },
   }),
   integrationScenario({
@@ -797,17 +809,58 @@ const SCENARIOS: readonly SettingsAuditScenario[] = [
       workspace_host: "workspace.example.com",
       databricks_user: "alice@example.com",
     },
-    ready: ["Connected as alice.", "Connected to workspace.example.com as alice@example.com."],
-    states: { "github-connection": ["connected"], "databricks-connection": ["connected"] },
+    zof: {
+      enabled: true,
+      connected: true,
+      account: { companyId: "company-4", userId: "viewer-7" },
+    },
+    ready: [
+      "Connected as alice.",
+      "Connected to workspace.example.com as alice@example.com.",
+      "viewer-7",
+    ],
+    states: {
+      "github-connection": ["connected"],
+      "databricks-connection": ["connected"],
+      "zof-workspace-connection": ["connected"],
+    },
   }),
   integrationScenario({
     scenario: "status unavailable",
     github: null,
     databricks: null,
-    ready: ["GitHub status is unavailable.", "Databricks status is unavailable."],
+    zof: null,
+    ready: [
+      "GitHub status is unavailable.",
+      "Databricks status is unavailable.",
+      "Retry connection status",
+    ],
     hides: {},
-    states: {},
+    states: { "zof-workspace-connection": ["unavailable"] },
   }),
+  {
+    section: "integrations",
+    scenario: "web › awaiting Zof Console approval",
+    info: { enabled_connections: ["zof", "mcp"] },
+    hides: { "github-connection": NO_CONNECTIONS, "databricks-connection": NO_CONNECTIONS },
+    routes: [
+      { url: "/v1/connections/zof/status", body: { enabled: true, connected: false } },
+      {
+        method: "POST",
+        url: "/v1/connections/zof/connect",
+        body: {
+          userCode: "ABCD-EFGH",
+          verificationUri: "https://console.example.test/device",
+          interval: 30,
+          expiresIn: 300,
+        },
+      },
+    ],
+    beforeReady: async () =>
+      userEvent.click(await screen.findByRole("button", { name: "Connect Zof workspace" })),
+    ready: ["Open Zof Console"],
+    states: { "zof-workspace-connection": ["awaiting approval"] },
+  },
   { section: "mcp", scenario: "web", ready: ["Tracker"] },
   {
     section: "mcp",
@@ -1247,6 +1300,7 @@ async function auditScenario(
     routes: changed = [],
     ready,
     hides = {},
+    beforeReady,
     setup,
     actions = [],
     inlineActions = [],
@@ -1269,6 +1323,7 @@ async function auditScenario(
     const routes = settingsRouteTable([...ROUTES, ...changed]);
     vi.stubGlobal("fetch", routes.fetch);
     const client = renderSettingsPage(path, info, embedded);
+    await beforeReady?.();
     for (const witness of ready) {
       // oxlint-disable-next-line no-await-in-loop -- each witness in turn
       await witnessed(witness).catch((error: unknown) => {
