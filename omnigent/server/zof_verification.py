@@ -13,6 +13,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 _CAPABILITY = "payments.idempotency"
 _AGENT = "idempotency-testing-agent"
@@ -25,6 +26,23 @@ _LEDGER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 
 class ZofVerificationError(Exception):
     """Safe to display. Upstream messages, credentials and response bodies stay private."""
+
+
+class _TargetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    method: str = Field(min_length=1)
+    path: str = Field(min_length=1)
+    status: int = Field(ge=100, le=599)
+    time: AwareDatetime
+
+
+class _TargetLog(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    schema_version: Literal["target-log/v1"]
+    service: str = Field(min_length=1)
+    source: str = Field(min_length=1)
+    served_commit: str
+    requests: list[_TargetRequest] = Field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -102,6 +120,12 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _same_repo(value: Any, repo: str) -> bool:
+    return (
+        isinstance(value, str) and bool(_REPO.fullmatch(value)) and value.lower() == repo.lower()
+    )
+
+
 @dataclass(frozen=True)
 class ZofVerificationClient:
     origin: str
@@ -119,7 +143,7 @@ class ZofVerificationClient:
         return cls(origin, token, repo)
 
     def _revision(self, repo: str, commit: str) -> str:
-        if repo.casefold() != self.repo.casefold() or not _SHA.fullmatch(commit.lower()):
+        if not _same_repo(repo, self.repo) or not _SHA.fullmatch(commit.lower()):
             raise ZofVerificationError("Select a full commit from the configured repository.")
         return commit.lower()
 
@@ -184,7 +208,7 @@ class ZofVerificationClient:
                 info = _record(view.get("standalone"))
                 if (
                     view.get("run_id") != run_id
-                    or str(info.get("repo")).casefold() != self.repo.casefold()
+                    or not _same_repo(info.get("repo"), self.repo)
                     or info.get("commit") != commit
                     or info.get("mode") != "verification_only"
                     or info.get("capability") != _CAPABILITY
@@ -237,20 +261,32 @@ class ZofVerificationClient:
                     return replace(
                         receipt, reason="The target revision was declared but not verified."
                     )
-                artifact = _payment_artifact(bundle, receipt, state)
-                if artifact is None:
+                try:
+                    artifacts = _payment_artifacts(bundle, receipt, state)
+                except ZofVerificationError:
+                    artifacts = None  # The sealed bundle is authentic but lacks a usable record.
+                if artifacts is None:
                     return replace(
                         receipt,
                         reason="The evidence does not establish a payment check on this revision.",
                     )
+                results, witness = artifacts
                 items = _records(
                     _read(
-                        await client.get(f"{path}/artifacts/{artifact['artifact_id']}"),
+                        await client.get(f"{path}/artifacts/{results['artifact_id']}"),
                         sealed=True,
-                        expected=artifact["sha256"],
+                        expected=results["sha256"],
                     )
                 )
-                return _payment_receipt(receipt, items, state)
+                payment = _payment_receipt(receipt, items, state)
+                if payment.status == "inconclusive":
+                    return payment
+                response = await client.get(f"{path}/artifacts/{witness['artifact_id']}")
+                if _witnesses_commit(response, witness, commit):
+                    return payment
+                return replace(
+                    receipt, reason="The target log does not verify the serving revision."
+                )
         except httpx.HTTPError:
             raise ZofVerificationError("Verification could not be reached.") from None
 
@@ -276,7 +312,7 @@ def _verify_bundle(bundle: dict, receipt: VerificationReceipt) -> None:
         or bundle.get("verification_run_id") != receipt.verification_run_id
         or change.get("id") != receipt.run_id
         or change.get("head_sha") != receipt.commit
-        or str(change.get("repo")).casefold() != receipt.repo.casefold()
+        or not _same_repo(change.get("repo"), receipt.repo)
         or result.get("change_id") != receipt.run_id
         or result.get("verification_run_id") != receipt.verification_run_id
         or result.get("commit") != receipt.commit
@@ -292,7 +328,9 @@ def _verify_bundle(bundle: dict, receipt: VerificationReceipt) -> None:
         raise ZofVerificationError("Verification evidence failed its integrity check.")
 
 
-def _payment_artifact(bundle: dict, receipt: VerificationReceipt, state: str) -> dict | None:
+def _payment_artifacts(
+    bundle: dict, receipt: VerificationReceipt, state: str
+) -> tuple[dict, dict] | None:
     result = bundle["result"]
     if result.get("status") != {"passed": "VERIFIED", "failed": "FAILED"}[state]:
         return None
@@ -305,40 +343,74 @@ def _payment_artifact(bundle: dict, receipt: VerificationReceipt, state: str) ->
     ):
         return None
     requirement = requirements[0]
+    evidence_refs = requirement.get("evidence_refs")
+    if not isinstance(evidence_refs, list):
+        return None
     # Counts for other scenarios in the same run can differ from the one-order retry.
     evidence = [
         e
         for e in _records(bundle.get("evidence"))
-        if e.get("evidence_id") in (requirement.get("evidence_refs") or [])
+        if e.get("evidence_id") in evidence_refs
         and e.get("requirement_id") == requirement.get("requirement_id")
         and e.get("capability") == _CAPABILITY
     ]
     if len(evidence) != 1:
         return None
     record = evidence[0]
+    target = record.get("target")
     if (
-        record.get("commit_witnessed") is False
+        (record.get("commit_witnessed") is not None and record["commit_witnessed"] is not True)
         or record.get("change_id") != receipt.run_id
         or record.get("verification_run_id") != receipt.verification_run_id
         or record.get("served_commit") != receipt.commit
-        or _record(record.get("target")).get("commit") != receipt.commit
+        or not isinstance(target, dict)
+        or not _same_repo(target.get("service"), receipt.repo)
+        or target.get("commit") != receipt.commit
         or _record(record.get("execution")).get("status") != "completed"
     ):
         return None
-    refs = [
-        a
-        for a in _records(record.get("artifacts"))
-        if a.get("name") == f"{_AGENT}.results.json"
-        and a.get("media_type") == "application/vnd.zof.agent-result.v1+json"
-    ]
-    if len(refs) != 1 or refs[0] not in _records(bundle.get("manifest")):
+    refs = _records(record.get("artifacts", []))
+    manifest = _records(bundle.get("manifest", []))
+    results = _sealed_ref(refs, manifest, "application/vnd.zof.agent-result.v1+json")
+    witness = _sealed_ref(refs, manifest, "application/vnd.zof.target-log.v1+json")
+    if (
+        results is None
+        or results.get("name") != f"{_AGENT}.results.json"
+        or witness is None
+        or type(witness.get("bytes")) is not int
+        or witness["bytes"] <= 0
+    ):
         return None
-    ref = refs[0]
-    if not re.fullmatch(r"art_[0-9A-Z]{26}", str(ref.get("artifact_id"))) or not re.fullmatch(
-        r"[0-9a-f]{64}", str(ref.get("sha256"))
+    return results, witness
+
+
+def _sealed_ref(refs: list[dict], manifest: list[dict], media_type: str) -> dict | None:
+    matches = [ref for ref in refs if ref.get("media_type") == media_type]
+    if len(matches) != 1:
+        return None
+    ref = matches[0]
+    artifact_id = ref.get("artifact_id")
+    if (
+        not re.fullmatch(r"art_[0-9A-HJKMNP-TV-Z]{26}", str(artifact_id))
+        or not re.fullmatch(r"[0-9a-f]{64}", str(ref.get("sha256")))
+        or [entry for entry in manifest if entry.get("artifact_id") == artifact_id] != [ref]
     ):
         return None
     return ref
+
+
+def _witnesses_commit(response: httpx.Response, ref: dict, commit: str) -> bool:
+    if response.status_code in (404, 409, 410):
+        return False
+    response.raise_for_status()
+    if len(response.content) != ref["bytes"]:
+        return False
+    try:
+        log = _TargetLog.model_validate(_read(response, sealed=True, expected=ref["sha256"]))
+    except (ZofVerificationError, ValidationError):
+        return False
+    # Dash names the artifact after the harness service, which can differ from the repository.
+    return log.served_commit == commit and ref.get("name") == f"{log.service}.target-log.json"
 
 
 def _payment_receipt(

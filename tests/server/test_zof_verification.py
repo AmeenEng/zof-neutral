@@ -18,6 +18,7 @@ REPO = "sample/payments"
 RUN = "arun_" + "A" * 26
 ENGINE = "vr_" + "B" * 26
 ART = "art_" + "C" * 26
+LOG = "art_" + "F" * 26
 EV = "ev_" + "D" * 26
 REQ = "req_" + "E" * 26
 CAP = "payments.idempotency"
@@ -60,6 +61,18 @@ def run_view(state):
         },
         "verification_run_id": ENGINE,
         "evidence_url": PATH + "/evidence-bundle",
+    }
+
+
+def recorded_log():
+    return {
+        "schema_version": "target-log/v1",
+        "service": "checkout-fixture",
+        "served_commit": SHA,
+        "source": "fixture access log",
+        "requests": [
+            {"method": "GET", "path": "/ledger", "status": 200, "time": "2026-01-01T00:00:00Z"}
+        ],
     }
 
 
@@ -112,11 +125,19 @@ def records(charges):
         "name": AGENT + ".results.json",
         "media_type": "application/vnd.zof.agent-result.v1+json",
     }
+    log_bytes = encoded(recorded_log())
+    witness = {
+        "artifact_id": LOG,
+        "sha256": hashed(log_bytes),
+        "bytes": len(log_bytes),
+        "name": "checkout-fixture.target-log.json",
+        "media_type": "application/vnd.zof.target-log.v1+json",
+    }
     bundle = {
         "schema_version": "evidence-bundle/v1",
         "verification_run_id": ENGINE,
         "change": {"id": RUN, "repo": REPO, "head_sha": SHA},
-        "manifest": [artifact],
+        "manifest": [artifact, witness],
         "result": {
             "change_id": RUN,
             "verification_run_id": ENGINE,
@@ -138,10 +159,10 @@ def records(charges):
                 "capability": CAP,
                 "change_id": RUN,
                 "verification_run_id": ENGINE,
-                "target": {"commit": SHA},
+                "target": {"service": REPO.upper(), "commit": SHA},
                 "execution": {"status": "completed"},
                 "served_commit": SHA,
-                "artifacts": [artifact],
+                "artifacts": [artifact, witness],
             }
         ],
     }
@@ -199,6 +220,8 @@ async def test_verifier_credentials_stay_out_of_http_tracing():
 async def test_reads_bound_sealed_case(charges):
     items, bundle = records(charges)
     state = "passed" if charges == 1 else "failed"
+    if charges == 1:
+        bundle["evidence"][0]["commit_witnessed"] = None
     bundle["bundle_sha256"] = hashed(encoded(bundle))
     calls = []
 
@@ -210,6 +233,7 @@ async def test_reads_bound_sealed_case(charges):
             PATH: httpx.Response(200, json=run_view(state)),
             PATH + "/evidence-bundle": sealed(encoded(bundle)),
             PATH + "/artifacts/" + ART: sealed(encoded(items)),
+            PATH + "/artifacts/" + LOG: sealed(encoded(recorded_log())),
         }[request.url.path]
 
     receipt = await client(get).status(REPO, SHA, RUN)
@@ -222,7 +246,110 @@ async def test_reads_bound_sealed_case(charges):
     assert (
         receipt.bundle_sha256 == bundle["bundle_sha256"] and receipt.verification_run_id == ENGINE
     )
-    assert calls == [PATH, PATH + "/evidence-bundle", PATH + "/artifacts/" + ART]
+    assert calls == [
+        PATH,
+        PATH + "/evidence-bundle",
+        PATH + "/artifacts/" + ART,
+        PATH + "/artifacts/" + LOG,
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "other-repo",
+        "missing-repo",
+        "missing-log",
+        "two-logs",
+        "missing-manifest",
+        "invalid-manifest",
+        "ambiguous-id",
+        "different-ref",
+    ],
+)
+async def test_target_log_must_belong_to_selected_evidence(fault):
+    _, bundle = records(2)
+    record = bundle["evidence"][0]
+    witness = record["artifacts"][1]
+    if fault == "other-repo":
+        record["target"]["service"] = "other/payments"
+    elif fault == "missing-repo":
+        del record["target"]["service"]
+    elif fault == "missing-log":
+        record["artifacts"].remove(witness)
+    elif fault == "two-logs":
+        record["artifacts"].append(witness)
+    elif fault == "missing-manifest":
+        bundle["manifest"].remove(witness)
+    elif fault == "invalid-manifest":
+        bundle["manifest"] = None
+    elif fault == "ambiguous-id":
+        bundle["manifest"].append({**witness, "sha256": "0" * 64})
+    else:
+        bundle["manifest"][1] = {**witness, "name": "different.target-log.json"}
+    bundle["bundle_sha256"] = hashed(encoded(bundle))
+
+    def get(request):
+        return {
+            PATH: httpx.Response(200, json=run_view("failed")),
+            PATH + "/evidence-bundle": sealed(encoded(bundle)),
+        }[request.url.path]
+
+    receipt = await client(get).status(REPO, SHA, RUN)
+    assert receipt.status == "inconclusive" and receipt.bundle_sha256 == bundle["bundle_sha256"]
+    assert receipt.ledger_charges is None and receipt.ledger_entries == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "other-sha",
+        "wrong-schema",
+        "other-service",
+        "invalid-request",
+        "missing-source",
+        "wrong-length",
+        "wire-hash",
+        "manifest-hash",
+        "unavailable",
+    ],
+)
+async def test_verifies_target_log_bytes_and_served_revision(fault):
+    items, bundle = records(1)
+    log = recorded_log()
+    if fault == "other-sha":
+        log["served_commit"] = "b" * 40
+    elif fault == "wrong-schema":
+        log["schema_version"] = "target-log/v2"
+    elif fault == "other-service":
+        log["service"] = "other-fixture"
+    elif fault == "invalid-request":
+        log["requests"][0]["time"] = "yesterday"
+    elif fault == "missing-source":
+        del log["source"]
+    raw = encoded(log)
+    witness = bundle["manifest"][1]
+    witness["bytes"] = len(raw) + (fault == "wrong-length")
+    witness["sha256"] = "0" * 64 if fault == "manifest-hash" else hashed(raw)
+    bundle["bundle_sha256"] = hashed(encoded(bundle))
+    log_response = httpx.Response(404) if fault == "unavailable" else sealed(raw)
+    if fault == "wire-hash":
+        log_response.headers["X-Content-SHA256"] = "0" * 64
+
+    def get(request):
+        return {
+            PATH: httpx.Response(200, json=run_view("passed")),
+            PATH + "/evidence-bundle": sealed(encoded(bundle)),
+            PATH + "/artifacts/" + ART: sealed(encoded(items)),
+            PATH + "/artifacts/" + LOG: log_response,
+        }[request.url.path]
+
+    receipt = await client(get).status(REPO, SHA, RUN)
+    assert receipt.status == "inconclusive" and receipt.verification_run_id == ENGINE
+    assert receipt.bundle_sha256 == bundle["bundle_sha256"]
+    assert receipt.ledger_charges is None and receipt.ledger_entries == ()
 
 
 @pytest.mark.asyncio
@@ -378,6 +505,7 @@ async def test_requires_run_revision_and_sealed_lost_response(fault):
         assert receipt.order_id is None and receipt.ledger_entries == ()
     if fault in {"different-run", "redirect", "other-evidence"}:
         assert seen == [PATH]
+    assert PATH + "/artifacts/" + LOG not in seen
 
 
 @pytest.mark.asyncio
