@@ -103,14 +103,14 @@ def finish_zof_turn(
     )
 
 
-def _bound_actor(
+def _bound_input(
     store: ConversationStore,
     permissions: PermissionStore | None,
     session_id: str,
     item_id: str,
     token: str,
     attempt: str,
-) -> str:
+) -> tuple[str, str]:
     denied = OmnigentError("No authorized Zof turn", code=ErrorCode.FORBIDDEN)
     if not token or not item_id or permissions is None or not store.exact_label_cas:
         raise denied
@@ -129,7 +129,7 @@ def _bound_actor(
         )
         if confirmed is None:
             raise denied
-        _, actor = confirmed
+        item_id, actor = confirmed
     else:
         item = store.get_item(session_id, item_id)
         if (
@@ -151,7 +151,28 @@ def _bound_actor(
         actor, session_id, LEVEL_EDIT, permissions, store, conversation=conv
     ):
         raise denied
-    return actor
+    return actor, item_id
+
+
+async def require_zof_turn_input(
+    request: Request,
+    session_id: str,
+    input_item_id: str,
+    *,
+    conversation_store: ConversationStore,
+    permission_store: PermissionStore | None,
+) -> tuple[str, str]:
+    """Return the confirmed human and persisted input ID, including a native delivery."""
+    token = request.headers.get(RUNNER_TUNNEL_TOKEN_HEADER, "").strip()
+    return await asyncio.to_thread(
+        _bound_input,
+        conversation_store,
+        permission_store,
+        session_id,
+        input_item_id,
+        token,
+        request.headers.get("X-Omnigent-Zof-Delivery-Attempt", ""),
+    )
 
 
 async def require_zof_turn_actor(
@@ -162,13 +183,11 @@ async def require_zof_turn_actor(
     conversation_store: ConversationStore,
     permission_store: PermissionStore | None,
 ) -> str:
-    token = request.headers.get(RUNNER_TUNNEL_TOKEN_HEADER, "").strip()
-    return await asyncio.to_thread(
-        _bound_actor,
-        conversation_store,
-        permission_store,
+    actor, _ = await require_zof_turn_input(
+        request,
         session_id,
         input_item_id,
-        token,
-        request.headers.get("X-Omnigent-Zof-Delivery-Attempt", ""),
+        conversation_store=conversation_store,
+        permission_store=permission_store,
     )
+    return actor

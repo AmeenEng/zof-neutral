@@ -5412,6 +5412,7 @@ def server(
             databricks_store = DatabricksConnectionStore(db_uri, dbx_cipher)
 
     from omnigent.server.mcp_registry import build_mcp_registry_from_env
+    from omnigent.server.zof_console_connection import build_zof_console_connection
 
     mcp_registry = build_mcp_registry_from_env(db_uri)
 
@@ -5496,6 +5497,7 @@ def server(
         github_config=github_config,
         github_store=github_store,
         mcp_registry=mcp_registry,
+        zof_console_connection=build_zof_console_connection(db_uri),
         databricks_config=databricks_config,
         databricks_store=databricks_store,
         server_config=server_config,

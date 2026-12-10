@@ -695,8 +695,6 @@ def register_agent_routes(
             )
             registry = getattr(request.app.state, "mcp_registry", None)
             if registry is not None and not params.get("_omnigent_skip_registry"):
-                import json
-
                 from omnigent.server.registry_gateway import registry_tools
                 from omnigent.server.routes._sessions.helpers import _load_agent_spec_for_session
 
@@ -746,9 +744,21 @@ def register_agent_routes(
                 from pydantic import ValidationError
 
                 from omnigent.server.mcp_validation import validate_tool_call
-                from omnigent.server.zof_turn import require_zof_turn_actor
+                from omnigent.server.zof_turn import require_zof_turn_actor, require_zof_turn_input
+                from omnigent.server.zof_workspace_answers import (
+                    ADDRESS,
+                    GENERIC_NOTICE,
+                    NO_ACCESS,
+                    WorkspaceReply,
+                    generic_request,
+                    publish_workspace_reference,
+                    reference_is_current,
+                    saved_text,
+                    workspace_turn,
+                )
                 from omnigent.zof.ask_zof import AskZofArguments, ask_zof, format_advisory_request
                 from omnigent.zof.copilot_client import (
+                    ADVISORY_NOTICE,
                     MAX_MESSAGE_CHARS,
                     ZofCopilotError,
                     load_settings,
@@ -778,17 +788,21 @@ def register_agent_routes(
                         permission_store=permission_store,
                     )
 
-                turn_actor = await current_actor()
+                turn_actor, source_id = await require_zof_turn_input(
+                    request,
+                    session_id,
+                    input_item_id,
+                    conversation_store=conversation_store,
+                    permission_store=permission_store,
+                )
 
                 # Native authority has just verified a delivery attempt whose handle is a
                 # pending input. Only ordinary grants carry a persisted message item ID.
                 native_delivery = bool(request.headers.get("X-Omnigent-Zof-Delivery-Attempt"))
                 diff_state = None if native_delivery else request.headers.get(DIFF_HEADER)
+                item = await asyncio.to_thread(conversation_store.get_item, session_id, source_id)
                 workspace_request = False
                 if not native_delivery and diff_state in (None, "offered"):
-                    item = await asyncio.to_thread(
-                        conversation_store.get_item, session_id, input_item_id
-                    )
                     if is_saved_workspace_review(item):
                         harness = await asyncio.to_thread(
                             _resolve_harness, conv, agent_store=agent_store
@@ -812,11 +826,29 @@ def register_agent_routes(
 
                 # Another editor may have queued input while this turn was still active.
                 actor = {**(actor or {}), "run_as": turn_actor}
+                question = saved_text(item, turn_actor)
+                private_candidate = bool(
+                    question
+                    and ADDRESS.match(question)
+                    and not generic_request(question)
+                    and diff_state is None
+                )
+                if (
+                    private_candidate
+                    and getattr(request.app.state, "zof_console_connection", None) is not None
+                ):
+                    # TOOL_CALL must review the exact outgoing payload, including redaction/approval.
+                    params = {**params, "arguments": {"request": question}}
+                private_reply: WorkspaceReply | None = None
 
-                async def execute_zof(arguments: dict[str, Any]) -> dict[str, Any]:
-                    # Policies may transform the arguments or wait for a human approval.
+                async def recheck() -> None:
                     if await current_actor() != turn_actor:
                         raise HTTPException(403, "The Zof turn actor changed")
+
+                async def execute_zof(arguments: dict[str, Any]) -> dict[str, Any]:
+                    nonlocal private_reply
+                    # Policies may transform the arguments or wait for a human approval.
+                    await recheck()
                     try:
                         args = AskZofArguments.model_validate(arguments)
                     except ValidationError:
@@ -828,6 +860,25 @@ def register_agent_routes(
                             return {"isError": True, "result": {"output": DIFF_ERRORS[reason]}}
                     if diff_state is not None and diff_state in DIFF_ERRORS:
                         return {"isError": True, "result": {"output": DIFF_ERRORS[diff_state]}}
+                    if private_candidate and question is not None:
+                        if getattr(
+                            request.app.state, "zof_console_connection", None
+                        ) is not None and (args.request != question or args.diff or args.files):
+                            # A policy transformation cannot authorize sending the original.
+                            return {"isError": True, "result": {"output": NO_ACCESS}}
+                        private_reply = await workspace_turn(
+                            request,
+                            auth_provider,
+                            session_id,
+                            turn_actor,
+                            source_id,
+                            question,
+                            recheck,
+                        )
+                        if private_reply is not None:
+                            return {
+                                "result": {"output": private_reply.text + "\n\n" + ADVISORY_NOTICE}
+                            }
                     answer = await ask_zof(
                         args.request,
                         args.diff,
@@ -835,6 +886,13 @@ def register_agent_routes(
                         session_id=session_id,
                         actor_id=turn_actor,
                     )
+                    if not args.diff and answer.endswith(ADVISORY_NOTICE):
+                        answer = (
+                            answer.removesuffix(ADVISORY_NOTICE)
+                            + GENERIC_NOTICE
+                            + "\n\n"
+                            + ADVISORY_NOTICE
+                        )
                     return {"result": {"output": answer}}
 
                 response = await _handle_mcp_tools_call(
@@ -852,6 +910,18 @@ def register_agent_routes(
                 )
                 if await current_actor() != turn_actor:
                     raise HTTPException(403, "The Zof turn actor changed")
+                if private_reply is not None and private_reply.ref is not None:
+                    content = json.loads(bytes(response.body)).get("result", {}).get("content")
+                    expected = private_reply.text + "\n\n" + ADVISORY_NOTICE
+                    if content == [{"type": "text", "text": expected}]:
+                        if not await reference_is_current(
+                            request, auth_provider, session_id, turn_actor, private_reply.ref
+                        ):
+                            return _mcp_error_response(rpc_id, -32000, NO_ACCESS)
+                        await recheck()
+                        await publish_workspace_reference(
+                            conversation_store, session_id, source_id, private_reply.ref
+                        )
                 return response
             return await _handle_mcp_tools_call(
                 rpc_id,

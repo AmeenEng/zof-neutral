@@ -26,6 +26,12 @@ Before a release, the operator provides these resources in the selected subscrip
 
 The pilot pins built-in accounts. An empty database gets the initial `admin` account before routes are served. The startup guard refuses an empty bootstrap password or cookie secret. Once a password account exists, public setup returns 409 and restarting with a new bootstrap secret leaves the existing password in effect. Rotate an existing account through the account or member settings. The accounts router requires an administrator to mint an invite and redeems it once before registration; OIDC sign-in and callback routes are absent in this mode. Invite URLs grant access and belong in a private channel.
 
+### Connect a personal Zof Console account
+
+Set `ZOF_CONSOLE_ORIGIN` on the Neutral server to the trusted Console HTTPS origin. A local verifier may explicitly use HTTP on `127.0.0.1` or `[::1]`. Console must host the `zof-neutral` device client restricted to `copilot:read`. The Azure Key Vault references above supply deployment settings. Personal device grants live in Neutral’s per-user CredentialStore and require a working runtime cipher. Set `OMNIGENT_CREDENTIAL_CIPHER=kms` with `OMNIGENT_CREDENTIAL_KMS_KEY_ID`, the `kms` extra and AWS access to encrypt and decrypt with that key. For Vault Transit, set `OMNIGENT_CREDENTIAL_CIPHER=vault`, `OMNIGENT_CREDENTIAL_VAULT_KEY` (a derived key), `VAULT_ADDR` and `VAULT_TOKEN`, with the `vault` extra and Transit encrypt/decrypt access. `OMNIGENT_CREDENTIAL_VAULT_MOUNT` defaults to `transit`. Set the server image build argument `OMNIGENT_EXTRAS` to include the selected extra.
+
+Sign in to Neutral, open **Settings → Integrations → Zof**, and approve the displayed code in Console under the intended account and company. Return to Neutral and verify the connected company. **Disconnect** revokes that personal grant.
+
 ### Register an editor's pilot host
 
 1. The operator provisions an isolated, trusted host for the editor, installs the same Neutral release, and prepares the approved repository and workspace. Configure the pilot's Claude Agent SDK connection on that host. Configure the Codex connection there if offering Codex. Use a pilot-scoped provider identity and a workspace appropriate for everyone who can run commands in it.
