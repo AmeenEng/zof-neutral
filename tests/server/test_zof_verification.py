@@ -227,6 +227,81 @@ async def test_reads_bound_sealed_case(charges):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "fault", [None, "wrong-commit", "wrong-engine", "wire-hash", "bundle-hash"]
+)
+async def test_unverifiable_retains_only_bound_bundle_provenance(fault):
+    view = run_view("unverifiable")
+    view["result"] = {"reason": "Untrusted upstream explanation"}
+    _, bundle = records(1)
+    bundle["result"].update(status="INCOMPLETE", requirements=[])
+    if fault == "wrong-commit":
+        bundle["change"]["head_sha"] = "b" * 40
+    if fault == "wrong-engine":
+        bundle["result"]["verification_run_id"] = "vr_" + "F" * 26
+    bundle["bundle_sha256"] = "0" * 64 if fault == "bundle-hash" else hashed(encoded(bundle))
+    response = sealed(json.dumps(bundle, indent=2).encode())
+    if fault == "wire-hash":
+        response.headers["X-Content-SHA256"] = "0" * 64
+    seen = []
+
+    def get(request):
+        seen.append(request.url.path)
+        return {PATH: httpx.Response(200, json=view), PATH + "/evidence-bundle": response}[
+            request.url.path
+        ]
+
+    if fault:
+        with pytest.raises(ZofVerificationError):
+            await client(get).status(REPO, SHA, RUN)
+    else:
+        receipt = await client(get).status(REPO, SHA, RUN)
+        assert receipt.status == "inconclusive"
+        assert receipt.reason == "Verification could not establish this check."
+        assert (
+            receipt.verification_run_id == ENGINE
+            and receipt.evidence_url == PATH + "/evidence-bundle"
+        )
+        assert (
+            receipt.bundle_sha256
+            == bundle["bundle_sha256"]
+            != response.headers["X-Content-SHA256"]
+        )
+        assert receipt.ledger_charges is None and receipt.ledger_entries == ()
+    assert seen == [PATH, PATH + "/evidence-bundle"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["engine", "url", "unpublished"])
+async def test_unverifiable_without_bundle_keeps_existing_receipt(missing):
+    view = run_view("unverifiable")
+    if missing == "engine":
+        view["verification_run_id"] = None
+    if missing == "url":
+        view["evidence_url"] = "https://outside.example/receipt"
+    seen = []
+
+    def get(request):
+        assert request.url.host == "verification.example"
+        seen.append(request.url.path)
+        if request.url.path == PATH:
+            return httpx.Response(200, json=view)
+        return httpx.Response(404)
+
+    receipt = await client(get).status(REPO, SHA, RUN)
+    assert (
+        receipt.status == "inconclusive"
+        and receipt.reason == "Verification could not establish this check."
+    )
+    assert (
+        receipt.verification_run_id is None
+        and receipt.bundle_sha256 is None
+        and receipt.evidence_url is None
+    )
+    assert seen == ([PATH, PATH + "/evidence-bundle"] if missing == "unpublished" else [PATH])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "fault",
     [
         "different-run",

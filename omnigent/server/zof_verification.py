@@ -180,7 +180,7 @@ class ZofVerificationClient:
         receipt = VerificationReceipt(run_id, "inconclusive", self.repo, commit)
         try:
             async with self._http() as client:
-                view = _record(await _read(client, path))
+                view = _record(_read(await client.get(path)))
                 info = _record(view.get("standalone"))
                 if (
                     view.get("run_id") != run_id
@@ -206,34 +206,46 @@ class ZofVerificationClient:
                     reason = reasons.get(
                         str(state), "Verification returned an unknown run status."
                     )
-                    return replace(receipt, reason=reason)
+                    receipt = replace(receipt, reason=reason)
+                    if state != "unverifiable":
+                        return receipt
                 engine_id = view.get("verification_run_id")
                 if not isinstance(engine_id, str) or not re.fullmatch(
                     r"vr_[0-9A-Z]{26}", engine_id
                 ):
-                    return replace(receipt, reason="The run has no verification record.")
+                    return replace(
+                        receipt, reason=receipt.reason or "The run has no verification record."
+                    )
                 bundle_path = path + "/evidence-bundle"
                 if view.get("evidence_url") != bundle_path:
-                    return replace(receipt, reason="The run has no matching evidence bundle.")
-                bundle = _record(await _read(client, bundle_path, sealed=True))
+                    return replace(
+                        receipt,
+                        reason=receipt.reason or "The run has no matching evidence bundle.",
+                    )
+                response = await client.get(bundle_path)
+                if state == "unverifiable" and response.status_code == 404:
+                    return receipt
+                bundle = _record(_read(response, sealed=True))
                 receipt = replace(receipt, verification_run_id=engine_id)
-                artifact = _payment_artifact(bundle, receipt, state)
+                _verify_bundle(bundle, receipt)
                 receipt = replace(
                     receipt, evidence_url=bundle_path, bundle_sha256=bundle["bundle_sha256"]
                 )
+                if state == "unverifiable":
+                    return receipt
                 if bundle.get("commit_claim"):
                     return replace(
                         receipt, reason="The target revision was declared but not verified."
                     )
+                artifact = _payment_artifact(bundle, receipt, state)
                 if artifact is None:
                     return replace(
                         receipt,
                         reason="The evidence does not establish a payment check on this revision.",
                     )
                 items = _records(
-                    await _read(
-                        client,
-                        f"{path}/artifacts/{artifact['artifact_id']}",
+                    _read(
+                        await client.get(f"{path}/artifacts/{artifact['artifact_id']}"),
                         sealed=True,
                         expected=artifact["sha256"],
                     )
@@ -243,10 +255,7 @@ class ZofVerificationClient:
             raise ZofVerificationError("Verification could not be reached.") from None
 
 
-async def _read(
-    client: httpx.AsyncClient, path: str, *, sealed: bool = False, expected: str | None = None
-) -> Any:
-    response = await client.get(path)
+def _read(response: httpx.Response, *, sealed: bool = False, expected: str | None = None) -> Any:
     if response.status_code != 200:
         raise ZofVerificationError(
             f"Verification could not read the run or evidence (HTTP {response.status_code})."
@@ -260,7 +269,7 @@ async def _read(
     return _json(response)
 
 
-def _payment_artifact(bundle: dict, receipt: VerificationReceipt, state: str) -> dict | None:
+def _verify_bundle(bundle: dict, receipt: VerificationReceipt) -> None:
     change, result = _record(bundle.get("change")), _record(bundle.get("result"))
     if (
         bundle.get("schema_version") != "evidence-bundle/v1"
@@ -281,10 +290,11 @@ def _payment_artifact(bundle: dict, receipt: VerificationReceipt, state: str) ->
     ).encode()
     if bundle.get("bundle_sha256") != _digest(canonical):
         raise ZofVerificationError("Verification evidence failed its integrity check.")
-    if (
-        bundle.get("commit_claim")
-        or result.get("status") != {"passed": "VERIFIED", "failed": "FAILED"}[state]
-    ):
+
+
+def _payment_artifact(bundle: dict, receipt: VerificationReceipt, state: str) -> dict | None:
+    result = bundle["result"]
+    if result.get("status") != {"passed": "VERIFIED", "failed": "FAILED"}[state]:
         return None
     requirements = [
         r for r in _records(result.get("requirements")) if r.get("capability") == _CAPABILITY
