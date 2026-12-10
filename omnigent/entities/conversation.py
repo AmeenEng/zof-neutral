@@ -1132,13 +1132,18 @@ class ConversationItem(BaseModel):
                 "model": "databricks-gpt-5-4",
             }
         """
+        data = self.data
+        if isinstance(data, ResourceEventData) and data.event_type == ZOF_VERIFICATION_EVENT:
+            # Room history and streams carry a reference. The receipt route checks current access.
+            terminal = (data.resource or {}).get("status") in ("passed", "failed", "inconclusive")
+            data = data.model_copy(update={"resource": {"terminal": terminal}})
         return {
             "id": self.id,
             "response_id": self.response_id,
             "type": self.type,
             "status": self.status,
             "created_at": self.created_at,
-            **self.data.model_dump(exclude_none=True, by_alias=True),
+            **data.model_dump(exclude_none=True, by_alias=True),
             # created_by is present only for human-authored items;
             # omitted (not null) for agent/tool/system messages so the
             # two stay distinguishable, matching exclude_none above.

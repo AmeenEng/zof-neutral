@@ -179,7 +179,12 @@ async def test_authorized_check_is_recoverable_from_the_original_session(
     lost = await auth_client.post(url, headers=editor)
     assert lost.status_code == 503 and "upstream details" not in lost.text
     starter.side_effect = None
-    starts = await asyncio.gather(*(auth_client.post(url, headers=editor) for _ in range(2)))
+    async with aclosing(
+        session_stream.subscribe(session.id, ready_event={"type": "ready"})
+    ) as live:
+        await anext(live)
+        starts = await asyncio.gather(*(auth_client.post(url, headers=editor) for _ in range(2)))
+        pending_event = await asyncio.wait_for(anext(live), timeout=2)
     assert all(r.status_code == 200 and r.json()["status"] == "running" for r in starts)
     started = starts[0]
     assert started.json()["result_item_id"] is None
@@ -230,19 +235,42 @@ async def test_authorized_check_is_recoverable_from_the_original_session(
     observed = status.await_count
     assert (await auth_client.get(url, headers=viewer)).json() == responses[0].json()
     assert status.await_count == observed
+    ordinary = ResourceEventData(
+        event_type="session.resource.created",
+        resource_type="file",
+        resource_id="file-1",
+        resource={"name": "notes.txt"},
+    )
+    store.append(
+        session.id,
+        [NewConversationItem(type="resource_event", response_id=session.id, data=ordinary)],
+    )
+    monkeypatch.delenv("ZOF_VERIFICATION_URL")
     history = (await auth_client.get(f"/v1/sessions/{session.id}/items", headers=viewer)).json()[
         "data"
     ]
-    assert [item["type"] for item in history] == ["message", "resource_event", "resource_event"]
-    pending, terminal = history[1:]
-    assert pending["resource"]["status"] == "running"
+    _, pending, terminal, file_event = history
+    assert file_event["resource"] == {"name": "notes.txt"}
+    assert pending_event["type"] == event["type"] == "response.output_item.done"
+    assert pending_event["item"] == pending and event["item"] == terminal
+    for marker, done in [(pending, False), (terminal, True)]:
+        assert marker == {
+            "id": marker["id"],
+            "response_id": marker["id"],
+            "created_at": marker["created_at"],
+            "type": "resource_event",
+            "status": "completed",
+            "event_type": ZOF_VERIFICATION_EVENT,
+            "resource_type": "zof_check",
+            "resource_id": posted.id,
+            "resource": {"terminal": done},
+        }
     assert terminal["id"] == receipt["result_item_id"] == terminal["response_id"]
-    assert event["type"] == "response.output_item.done" and event["item"] == terminal
-    assert terminal["event_type"] == ZOF_VERIFICATION_EVENT
-    assert terminal["resource_type"] == "zof_check" and terminal["resource_id"] == posted.id
     assert receipt["legacy_answer_item_id"] is None
     assert "evidence_validation" not in receipt
-    assert terminal["resource"] == {
+    saved = store.get_item(session.id, terminal["id"])
+    assert saved is not None and isinstance(saved.data, ResourceEventData)
+    assert saved.data.resource == {
         **{key: value for key, value in receipt.items() if value is not None},
         "evidence_validation": "sealed-payment-retry/2",
     }
