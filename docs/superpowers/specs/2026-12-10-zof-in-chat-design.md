@@ -108,14 +108,16 @@ One small Python module, `omnigent/zof/copilot_client.py`, used by both A and B.
 ### 5. Web deploy
 
 - Build our own image from `deploy/docker/Dockerfile` (it builds the web UI from
-  source) in a GitHub Actions workflow, pushed to `ghcr.io/zof-ai/zof-neutral`.
-- Host on **Railway** (fastest; `railway.toml` already exists) with Railway Postgres.
-  Point `railway.toml` at our image instead of Omnigent's prebuilt one.
+  source), pushed to Zof's Azure Container Registry, the same registry the console uses.
+- Host on **Azure**, where the rest of Zof runs: Azure Container Apps for the server
+  and Azure Database for PostgreSQL. Neutral ships no Azure config, so add a
+  `deploy/azure/` folder modelled on `deploy/docker/`. Leave `railway.toml` and
+  `render.yaml` untouched.
 - Auth: built-in accounts, invite-only (`OMNIGENT_AUTH_ENABLED=1`), as in the Docker stack.
-- Secrets set in Railway by a person, never committed: `ZOF_COPILOT_URL`,
+- Secrets kept in Azure Key Vault and set by a person, never committed: `ZOF_COPILOT_URL`,
   `ZOF_COPILOT_SERVICE_TOKEN`, `ZOF_TENANT_ID`, model keys.
-- The Copilot Service must be reachable from Railway. If it only runs inside Zof's
-  Azure network, we either expose it with its service token or host Neutral on Azure.
+- Run Neutral in the same Azure network as the Copilot Service, so it calls the
+  service privately and the service stays off the public internet.
 - **To check first:** where agent sessions run on a deployed server (in the
   server container, on a user's registered laptop through `omnigent host`, or in a
   managed sandbox). The Zof agent needs no machine because it's only an HTTP call.
@@ -134,18 +136,18 @@ web render for it. Design separately once phase 1 is live.
 2. Copilot client + `zof` agent (A), tested against a local Copilot Service.
 3. `ask_zof` tool (B).
 4. Branding and colours.
-5. Image build + Railway deploy, then a live check: sign in, chat with Zof, and
+5. Image build + Azure deploy, then a live check: sign in, chat with Zof, and
    "@zof review this" in a Claude chat.
 
 ## Left to the builder
 
 File names inside `omnigent/zof/`, how the SSE events map to `TextChunk`, how the
-trim note is worded, test placement (follow `tests/README.md`), and the GitHub
-Actions workflow details.
+trim note is worded, test placement (follow `tests/README.md`), and the image
+build pipeline details.
 
 ## Needed from people
 
-- The Copilot Service URL and a service token for Neutral, set as Railway
-  variables by a person.
+- The Copilot Service URL and a service token for Neutral, kept in Azure Key Vault by a person.
 - The Zof company (tenant) id Neutral should act as.
-- Railway access for the Zof-AI team.
+- An Azure resource group and the deploy permissions for it, following the console's
+  release process (claim on the board before any deploy).
