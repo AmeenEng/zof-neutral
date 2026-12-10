@@ -12,6 +12,9 @@ from ledger_contract import openapi
 
 
 def post_order(ledger, order):
+    for recorded in ledger:
+        if recorded["order_id"] == order["order_id"]:
+            return recorded
     charge = {**order, "charge_id": uuid4().hex}
     ledger.append(charge)
     return charge
