@@ -190,6 +190,7 @@ describe("latestActivityIsError", () => {
   it.each([
     { type: "compaction", ctx },
     { type: "compaction_loading", ctx },
+    { type: "private_workspace_answer", ctx, reference: "R".repeat(40), roomId: "room" },
     { type: "retry", ctx, source: "llm", attempt: 1, maxAttempts: 2, delaySeconds: 1 },
   ] satisfies AnyBlock[])("skips $type bookkeeping without hiding an earlier error", (metadata) => {
     expect(latestActivityIsError([metadata])).toBeUndefined();

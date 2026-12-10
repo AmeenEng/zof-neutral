@@ -9969,6 +9969,53 @@ describe("chatStore — startStreamPump reconnect loop", () => {
     await loop;
   });
 
+  it("deduplicates a private workspace answer across the live stream and an older page", async () => {
+    const id = "conv_answer";
+    const marker = (itemId: string, reference: string) => ({
+      id: itemId,
+      response_id: "reply",
+      status: "completed",
+      type: "resource_event",
+      event_type: "session.resource.created",
+      resource_type: "zof_workspace_answer",
+      resource_id: "input",
+      resource: { ref: reference },
+    });
+    const older = marker("older", "A".repeat(40));
+    const recent = marker("recent", "B".repeat(40));
+    const cursor = gapUser("tail", 0);
+    seedSession(id, [older, recent, cursor]);
+    const sinks = routeStreamOpens();
+    const controller = new AbortController();
+    useChatStore.setState({
+      conversationId: id,
+      abortController: controller,
+      blocks: itemsToBlocks([cursor]),
+      oldestItemId: cursor.id,
+      hasMoreHistory: true,
+    });
+    const pump = startStreamPump(id, controller, setState, getState);
+    await drainAsync();
+    const sink = sinks[0]!;
+    sink.push(sse("response.output_item.done", { item: recent }));
+    sink.push(sse("response.output_item.done", { item: recent }));
+    await drainAsync();
+    const answers = () =>
+      useChatStore
+        .getState()
+        .blocks.filter((b) => b.type === "private_workspace_answer")
+        .map((b) => [b.ctx.itemId, b.roomId, b.reference]);
+    expect(answers()).toEqual([["recent", id, "B".repeat(40)]]);
+    await useChatStore.getState().loadMoreHistory();
+    expect(answers()).toEqual([
+      ["older", id, "A".repeat(40)],
+      ["recent", id, "B".repeat(40)],
+    ]);
+    sink.push("data: [DONE]\n\n");
+    sink.close();
+    await pump;
+  });
+
   it("re-hydrates the window when the gap outruns the backfill page cap", async () => {
     const preGap = Array.from({ length: 30 }, (_, i) => gapUser("pre", i));
     const windowItems = preGap.slice(-SESSION_HISTORY_PAGE_SIZE);

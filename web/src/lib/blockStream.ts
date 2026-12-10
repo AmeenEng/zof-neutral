@@ -360,7 +360,11 @@ function* beginResponse(state: ReducerState, response: Response): Generator<AnyB
   } satisfies ResponseStartBlock;
 }
 
-function* processEvent(state: ReducerState, event: StreamEvent): Generator<AnyBlock> {
+function* processEvent(
+  state: ReducerState,
+  event: StreamEvent,
+  roomId?: string,
+): Generator<AnyBlock> {
   switch (event.type) {
     // ── Response lifecycle ──────────────────────────
     case "response_created": {
@@ -641,6 +645,16 @@ function* processEvent(state: ReducerState, event: StreamEvent): Generator<AnyBl
       if (isCurrentResponse) state.pendingTools.delete(event.callId);
       return;
     }
+
+    case "private_workspace_answer":
+      if (roomId)
+        yield {
+          type: event.type,
+          ctx: ctx(state, event.itemId, event.responseId),
+          reference: event.reference,
+          roomId,
+        };
+      return;
 
     // ── Native tools ────────────────────────────────
     case "native_tool_call": {
@@ -1064,10 +1078,10 @@ export class BlockStream {
    * Reduce an async stream of events into an async stream of blocks.
    * Use this in the streaming hook (Phase 1).
    */
-  async *reduce(events: AsyncIterable<StreamEvent>): AsyncIterable<AnyBlock> {
+  async *reduce(events: AsyncIterable<StreamEvent>, roomId?: string): AsyncIterable<AnyBlock> {
     const state = createState(this.flushThreshold);
     for await (const event of events) {
-      yield* processEvent(state, event);
+      yield* processEvent(state, event, roomId);
     }
   }
 
@@ -1075,11 +1089,11 @@ export class BlockStream {
    * Reduce an array of events into an array of blocks. Use this in
    * tests where the entire event sequence is known up front.
    */
-  reduceSync(events: StreamEvent[]): AnyBlock[] {
+  reduceSync(events: StreamEvent[], roomId?: string): AnyBlock[] {
     const state = createState(this.flushThreshold);
     const out: AnyBlock[] = [];
     for (const event of events) {
-      for (const block of processEvent(state, event)) {
+      for (const block of processEvent(state, event, roomId)) {
         out.push(block);
       }
     }

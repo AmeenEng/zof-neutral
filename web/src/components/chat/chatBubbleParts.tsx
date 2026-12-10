@@ -65,6 +65,7 @@ import {
   RoutingDecisionCard,
 } from "@/components/blocks/StatusBlocks";
 import { SystemMessageView } from "@/components/blocks/SystemMessage";
+import { PrivateWorkspaceAnswer } from "@/components/blocks/PrivateWorkspaceAnswer";
 import { ActivityNotice } from "@/components/blocks/TaskActivityMessage";
 import { TicketUpdatePreview } from "./TicketUpdateCards";
 import { parseTicketUpdateMessage } from "@/lib/ticketUpdateMessage";
@@ -644,7 +645,9 @@ export function bubbleKey(bubble: Bubble): string {
   if (bubble.kind === "compaction_loading") return `compaction_loading:${bubble.itemId}`;
   if (bubble.kind === "compaction") return `compaction:${bubble.itemId}`;
   if (bubble.kind === "routing_decision") return `routing_decision:${bubble.itemId}`;
-  if (bubble.kind === "subagent_activity") return `subagent_activity:${bubble.itemId}`;
+  if (bubble.kind === "subagent_activity" || bubble.kind === "private_workspace_answer") {
+    return `${bubble.kind}:${bubble.itemId}`;
+  }
   return `assistant:${bubble.stableId}`;
 }
 
@@ -996,6 +999,8 @@ export const BubbleView = memo(
     recoveryDisabled?: boolean;
   }) {
     if (bubble.kind === "user") return <UserBubble bubble={bubble} />;
+    if (bubble.kind === "private_workspace_answer")
+      return <PrivateWorkspaceAnswer roomId={bubble.roomId} reference={bubble.reference} />;
     if (bubble.kind === "compaction_loading") {
       return <CompactionLoadingIndicator createdAtS={bubble.createdAtS} />;
     }

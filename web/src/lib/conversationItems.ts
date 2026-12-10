@@ -24,6 +24,27 @@ export interface BaseItem {
   created_at?: number;
 }
 
+/** Only the opaque reference is suitable for the shared transcript. */
+export function workspaceAnswerReference(item: Record<string, unknown>): string | null {
+  if (
+    item.type !== "resource_event" ||
+    item.event_type !== "session.resource.created" ||
+    item.resource_type !== "zof_workspace_answer" ||
+    typeof item.resource_id !== "string" ||
+    !item.resource_id ||
+    typeof item.id !== "string" ||
+    !item.id ||
+    typeof item.response_id !== "string" ||
+    !item.response_id
+  )
+    return null;
+  const resource = item.resource;
+  if (resource === null || typeof resource !== "object" || !("ref" in resource)) return null;
+  return typeof resource.ref === "string" && /^[A-Za-z0-9_-]{40,1024}$/.test(resource.ref)
+    ? resource.ref
+    : null;
+}
+
 export interface MessageItem extends BaseItem {
   type: "message";
   role: "user" | "assistant";

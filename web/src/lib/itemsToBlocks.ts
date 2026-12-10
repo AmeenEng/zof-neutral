@@ -60,6 +60,7 @@ import {
   isSlashCommandItem,
   isTerminalCommandItem,
   terminalCommandSubmission,
+  workspaceAnswerReference,
 } from "./conversationItems";
 import { nativePolicyNameForAgentName } from "./nativeCodingAgents";
 import { routingExtrasFromWire } from "./routingDecision";
@@ -93,7 +94,7 @@ const ANSWER_SEPARATOR = '"="';
  * Items without a `response_id` are silently skipped (defensive — the
  * server's persistence path always sets one).
  */
-export function itemsToBlocks(items: ConversationItem[]): AnyBlock[] {
+export function itemsToBlocks(items: ConversationItem[], roomId?: string): AnyBlock[] {
   const blocks: AnyBlock[] = [];
   const outputs = toolOutputsByCallId(items);
   const agents = agentNamesByResponseId(items);
@@ -118,7 +119,7 @@ export function itemsToBlocks(items: ConversationItem[]): AnyBlock[] {
       const card = answeredElicitationBlock(item, outputs.get(item.call_id));
       if (card !== null) blocks.push(card);
     }
-    const block = itemToBlock(item, agents.get(item.response_id));
+    const block = itemToBlock(item, agents.get(item.response_id), roomId);
     if (block !== null) blocks.push(block);
   }
   return blocks;
@@ -275,8 +276,15 @@ function answerEnd(
   return last >= from ? last : output.length;
 }
 
-function itemToBlock(item: ConversationItem, agentName?: string | null): AnyBlock | null {
+function itemToBlock(
+  item: ConversationItem,
+  agentName?: string | null,
+  roomId?: string,
+): AnyBlock | null {
   const data = item as unknown as Record<string, unknown>;
+  const reference = workspaceAnswerReference(data);
+  if (roomId && reference !== null)
+    return { type: "private_workspace_answer", ctx: ctxFor(item), reference, roomId };
   // Task markers place and fold like sub-agent markers, so they share the notice kind.
   if (readSubagentActivity(data) || readTaskActivity(data)) {
     return {

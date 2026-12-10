@@ -4632,7 +4632,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         limit: OLDER_HISTORY_PAGE_ITEMS,
       });
       if (stale()) return;
-      const newBlocks = itemsToBlocks(items);
+      const newBlocks = itemsToBlocks(items, conversationId);
       pageSet((state) => {
         // Rebind hydration resets the cursor to the fresh window's top while
         // keeping scrolled-up blocks, so an older page can overlap — dedupe.
@@ -6028,7 +6028,7 @@ async function bindStream(
       cachedFamily === undefined ? true : supportsEffortControl(session, cachedFamily);
     const effectiveEffort = canApplyEffort ? (session.reasoningEffort ?? null) : null;
 
-    const snapshotBlocks = itemsToBlocks(items);
+    const snapshotBlocks = itemsToBlocks(items, id);
     // Replay outstanding elicitation prompts from the snapshot.
     // The live SSE stream has no buffer, so a prompt that fired
     // before this chat was opened wouldn't render otherwise.
@@ -7015,7 +7015,7 @@ async function rehydrateWindowOnReconnect(
   if (isConversationDisposed(id) || get().historyGeneration !== generation) return "skipped";
   const snapshotNativeMessageIds = nativeCompletedMessageIds(fresh.items);
   snapshotNativeMessageIds.forEach((messageId) => ignoredNativeMessageIds.add(messageId));
-  const freshBlocks = itemsToBlocks(fresh.items);
+  const freshBlocks = itemsToBlocks(fresh.items, id);
   const snapshotPending = pendingElicitationBlocksFromSnapshot(session);
   const freshItemIds = new Set(fresh.items.map((it) => it.id));
   const gapUserTexts = committedUserTextsOf(
@@ -7254,7 +7254,7 @@ async function reconcileOnReconnect(
     );
   }
 
-  const snapshotBlocks = itemsToBlocks(items);
+  const snapshotBlocks = itemsToBlocks(items, id);
   const snapshotPending = pendingElicitationBlocksFromSnapshot(session);
   const snapshotItemIds = new Set(items.map((it) => it.id));
   set((s) => {
@@ -8678,7 +8678,7 @@ export async function pumpStreamEvents(
   }
 
   try {
-    for await (const block of stream.reduce(withStreamedReasoningIds(events))) {
+    for await (const block of stream.reduce(withStreamedReasoningIds(events), id)) {
       if (controller.signal.aborted) return "aborted";
       if (isConversationDisposed(id)) return "switched";
 

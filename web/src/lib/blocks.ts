@@ -775,6 +775,7 @@ export type AnyBlock =
   | ToolGroup
   | ToolResultBlock
   | NativeToolBlock
+  | { type: "private_workspace_answer"; ctx: BlockContext; reference: string; roomId: string }
   | SlashCommandBlock
   | RoutingDecisionBlock
   | TerminalCommandBlock

@@ -45,6 +45,7 @@ import {
   WORKSPACE_IMAGE_ATTR,
 } from "@/components/ai-elements/streamdown-security";
 import { WorkspaceMarkdownImage } from "./WorkspaceMarkdownImage";
+import { PrivateWorkspaceAnswer, parseWorkspaceAnswerPath } from "./PrivateWorkspaceAnswer";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
 import { ZoomableImage } from "@/components/ImageLightbox";
 import { COMMAND_TOKEN_CLASS } from "@/components/composer/commandToken";
@@ -1011,6 +1012,10 @@ function FileMentionPill({
 
 /** Links rendered as mention pills when their title carries the mention sentinel. */
 function MarkdownLink(props: WithHastNode<React.ComponentPropsWithoutRef<"a">>) {
+  const reference = parseWorkspaceAnswerPath(
+    (props as Record<string, unknown>)[WORKSPACE_FILE_LINK_ATTR] ?? props.href,
+  );
+  if (reference) return <PrivateWorkspaceAnswer {...reference} />;
   const target = parseMentionPillTitle(props.title);
   if (!target) return <WorkspaceFileLink {...props} />;
   if (target.kind === "file") {
